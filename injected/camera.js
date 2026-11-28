@@ -192,9 +192,16 @@
 		else refreshUi();
 	}
 
-	// The replayer moves its first-person rig in replay-player.movementsTock(), easing towards the
-	// head with a fixed rate of 5 × delta. Wrapping it lets BLP scale that delta (smoothing) and add
-	// offsets around the call, so the replayer's own easing always sees its own position.
+	// The replayer moves its first-person rig in replay-player.movementsTock(). Wrapping it lets BLP
+	// add offsets around the call, so the replayer's own easing always sees its own position.
+	//
+	// Replayers from before November 2026 call it as (frame, nextFrame, height, slerpValue, delta)
+	// and ease towards the head at a fixed 5 × delta: BLP's "head smoothing" scales that delta.
+	// Newer ones call (frame, height, delta) and have their own position and rotation smoothing
+	// settings (mirrored in Camera → BL+), so the delta is passed through untouched.
+	const LEGACY_TOCK_ARGS = 5;
+	const hasOfficialSmoothing = () => !!R.official.input('cameraPositionSmoothing') || R.official.get('cameraPositionSmoothing') !== undefined;
+
 	function smoothingDelta(delta, smoothing) {
 		const s = U.clamp(Number(smoothing), 0, 100);
 		if (!(s > 0)) return 200; // 5 × 0.2 s = 1: exactly on the head
@@ -205,13 +212,15 @@
 		const rp = ctx.replayPlayer();
 		if (!rp || rp.__blpPovHooked || typeof rp.movementsTock !== 'function') return;
 		const orig = rp.movementsTock;
-		rp.movementsTock = function (frame, nextFrame, height, slerpValue, delta) {
+		rp.movementsTock = function () {
 			const rig = this.povCameraRig && this.povCameraRig.object3D;
 			if (!rig) return orig.apply(this, arguments);
 			const ud = rig.userData;
 			if (ud.__blpOff) rig.position.sub(ud.__blpOff);
 			const f = R.active() ? settings().fpv : null;
-			const result = orig.call(this, frame, nextFrame, height, slerpValue, f ? smoothingDelta(delta, f.smoothing) : delta);
+			const args = Array.prototype.slice.call(arguments);
+			if (f && args.length >= LEGACY_TOCK_ARGS) args[4] = smoothingDelta(args[4], f.smoothing);
+			const result = orig.apply(this, args);
 			if (!f) {
 				ud.__blpOff = null;
 				return result;
@@ -785,7 +794,13 @@
 		body.appendChild(ui.officialRange('cameraXRotation', t('r.fpvXRot'), {min: -100, max: 100, step: 1, unit: '°'}));
 		body.appendChild(ui.range(t('f.camera.fpv.height'), {min: -1, max: 1, step: 0.05, value: f.height, unit: 'm'}, v => setF('height', v)));
 		body.appendChild(ui.range(t('f.camera.fpv.side'), {min: -1, max: 1, step: 0.05, value: f.side, unit: 'm'}, v => setF('side', v)));
-		body.appendChild(ui.range(t('f.camera.fpv.smoothing'), {min: 0, max: 100, step: 1, value: f.smoothing, unit: '%'}, v => setF('smoothing', v), t('d.camera.fpv.smoothing')));
+		if (hasOfficialSmoothing()) {
+			// The replayer's own smoothing (as in the Camera2 mod): changing either side changes both.
+			body.appendChild(ui.officialRange('cameraPositionSmoothing', t('r.fpvPosSmoothing'), {min: 0.1, max: 50, step: 0.1}, t('r.fpvSmoothingHint')));
+			body.appendChild(ui.officialRange('cameraRotationSmoothing', t('r.fpvRotSmoothing'), {min: 0.1, max: 50, step: 0.1}, t('r.fpvSmoothingHint')));
+		} else {
+			body.appendChild(ui.range(t('f.camera.fpv.smoothing'), {min: 0, max: 100, step: 1, value: f.smoothing, unit: '%'}, v => setF('smoothing', v), t('d.camera.fpv.smoothing')));
+		}
 		body.appendChild(ui.officialToggle('forceForwardLookDirection', t('r.fpvUpright')));
 		body.appendChild(ui.toggle(t('f.camera.fpv.levelHorizon'), f.levelHorizon, v => setF('levelHorizon', v), t('d.camera.fpv.levelHorizon')));
 		body.appendChild(ui.officialToggle('saveFpvToggle', t('r.fpvRemember')));
