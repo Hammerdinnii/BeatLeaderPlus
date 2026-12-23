@@ -149,4 +149,9 @@ Everything is set on the options page or in the popup (`Alt+Shift+B`), applies t
 ## More
 
 - [Guide](docs/GUIDE.md): every feature in detail, all shortcuts, URL parameters, how it works, and how to contribute.
-- Privacy: BeatLeaderPlus only talks to the BeatLeader API, for the features you use. The ranked tools ask it which player you are logged in as, unless you enter a player ID yourself. Your settings and data, including the list of recently viewed players and maps, stay in your browser.
+
+## Privacy
+
+No ads and no tracking. BeatLeaderPlus uses BeatLeader's own servers for its features, and nothing is sent to the developer. The tools for your own scores ask BeatLeader which player you are logged in as, unless you enter a player ID yourself. Map covers and avatars load from where BeatLeader hosts them, such as BeatSaver. Your settings and recently viewed list are kept in your browser.
+
+Read the full [privacy policy](PRIVACY.md).
