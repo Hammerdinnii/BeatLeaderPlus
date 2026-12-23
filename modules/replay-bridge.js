@@ -1,25 +1,3 @@
-/*
- * BeatLeaderPlus – replay page bridge (content script, isolated world).
- *
- * HOW THE INJECTION WORKS
- * -----------------------
- * Content scripts run in an isolated JavaScript world: they share the DOM with the page but not
- * its globals, so they cannot see window.AFRAME, the <a-scene> components or the replay player.
- * To reach those we inject our replay runtime into the page's own (MAIN) world:
- *
- *   1. Primary: <script src="chrome-extension://…/injected/*.js"> tags (files are listed in
- *      web_accessible_resources). `async = false` keeps execution order.
- *   2. Fallback: if a script fails to load (e.g. a strict CSP), we ask the background worker to
- *      run chrome.scripting.executeScript({world: 'MAIN', frameIds: [thisFrame]}) with the same
- *      file list.
- *
- * The page runtime has no chrome.* access, so it talks to this bridge with window.postMessage:
- *   page → content   {channel, dir: 'p2c', id?, type, payload}     (requests, e.g. save bookmarks)
- *   content → page   {channel, dir: 'c2p', id?, type, payload}     (init, settings, commands)
- *   replies          {channel, dir, replyTo: id, ok, data | error}
- * Only an explicit allow-list of request types is handled, and settings patches from the page
- * are restricted to replay-related sections.
- */
 (function () {
 	'use strict';
 
@@ -28,9 +6,39 @@
 	const {utils: U, storage, defaults: D} = BLP;
 
 	const CHANNEL = 'BLP_BRIDGE_v1';
-	const FILES = [
+	const NEXT_VIEWER_FILES = [
 		'lib/i18n.js',
 		'lib/utils.js',
+		'lib/pp.js',
+		'lib/cut-stats.js',
+		'lib/live-rank.js',
+		'lib/auto-camera.js',
+		'lib/saber-trail.js',
+		'injected/core.js',
+		'injected/next-math.js',
+		'injected/next-viewer.js',
+		'injected/next-ui.js',
+		'injected/camera.js',
+		'injected/next-visuals.js',
+		'injected/next-sabers.js',
+		'injected/playback.js',
+		'injected/panel.js',
+		'injected/analysis.js',
+		'injected/live-rank.js',
+		'injected/next-hud.js',
+		'injected/audio.js',
+		'injected/export.js',
+		'injected/clean.js',
+		'injected/key-help.js',
+		'injected-replay.js',
+	];
+	const AFRAME_VIEWER_FILES = [
+		'lib/i18n.js',
+		'lib/utils.js',
+		'lib/pp.js',
+		'lib/cut-stats.js',
+		'lib/live-rank.js',
+		'lib/auto-camera.js',
 		'lib/unity-saber.js',
 		'injected/core.js',
 		'injected/ui.js',
@@ -38,16 +46,22 @@
 		'injected/visuals.js',
 		'injected/bloom.js',
 		'injected/playback.js',
+		'injected/panel.js',
+		'injected/analysis.js',
+		'injected/live-rank.js',
 		'injected/hud.js',
 		'injected/audio.js',
 		'injected/export.js',
+		'injected/clean.js',
+		'injected/key-help.js',
 		'injected/performance.js',
 		'injected-replay.js',
 	];
+	const FILES = BLP.page.isNextViewer ? NEXT_VIEWER_FILES : AFRAME_VIEWER_FILES;
 	const PAGE_PATCHABLE_SECTIONS = ['camera', 'playback', 'overlay', 'visuals', 'audio', 'export'];
 	const MAX_PATHS = 100;
 	const MODEL_EXT = /\.(glb|gltf|obj|saber)$/i;
-	const MAX_MODEL_BYTES = 32 * 1024 * 1024; // same limit as uploads on the options page
+	const MAX_MODEL_BYTES = 32 * 1024 * 1024;
 
 	const pending = new Map();
 	let seq = 0;
@@ -89,8 +103,6 @@
 			runtime: await storage.getLocal(D.KEYS.runtime, {}),
 		};
 	}
-
-	/* ------------------------------------------------------------------ page → content handlers */
 
 	const handlers = {
 		async hello() {
@@ -150,7 +162,6 @@
 			const models = await storage.getLocal(D.KEYS.saberModels, {});
 			return Object.values(models).map(m => ({name: m.name, size: m.size}));
 		},
-		/** A model dropped on Settings → BL+; stored like an upload from the options page. */
 		async saveSaberModel({name, data}) {
 			const clean = String(name || '')
 				.split(/[\\/]/)
@@ -186,6 +197,9 @@
 		async resolveScore({scoreId}) {
 			return BLP.send('resolveScore', {scoreId});
 		},
+		async leaderboardScores({leaderboardId}) {
+			return BLP.send('leaderboardScores', {leaderboardId});
+		},
 	};
 
 	function onMessage(e) {
@@ -213,8 +227,6 @@
 			);
 	}
 
-	/* ------------------------------------------------------------------ injection */
-
 	function inject() {
 		const parent = document.head || document.documentElement;
 		let fellBack = false;
@@ -227,8 +239,6 @@
 		for (const file of FILES) {
 			const s = document.createElement('script');
 			s.src = chrome.runtime.getURL(file);
-			// Extension resources carry no charset header and the replayer page declares none, so
-			// without this the UTF-8 sources (icons, dashes) would be decoded as windows-1252.
 			s.charset = 'utf-8';
 			s.async = false;
 			s.dataset.blp = file;
@@ -253,7 +263,6 @@
 			if (!started) return;
 			post({type: 'settings', payload: {settings, strings: BLP.i18n.table(), locale: BLP.i18n.getLocale()}});
 		},
-		/** Send a command to the page runtime (used by the popup and global hotkeys). */
 		command(action, payload, timeout) {
 			return request('command', Object.assign({action}, payload || {}), timeout);
 		},

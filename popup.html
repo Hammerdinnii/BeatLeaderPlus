@@ -21,6 +21,15 @@
 
 		<p id="disabledHint" class="hint hidden" data-i18n="popup.disabledHint"></p>
 
+		<section id="newsSection" class="card hidden">
+			<h2 data-i18n="popup.whatsNew"></h2>
+			<div id="news" tabindex="0"></div>
+			<div class="actions">
+				<button id="newsAll" class="btn" data-i18n="popup.allChanges"></button>
+				<button id="newsClose" class="btn primary" data-i18n="popup.gotIt"></button>
+			</div>
+		</section>
+
 		<section id="replaySection" class="card hidden">
 			<h2 data-i18n="popup.replayActions"></h2>
 			<div id="replayBody"></div>
@@ -42,6 +51,7 @@
 		<script src="lib/utils.js"></script>
 		<script src="lib/storage.js"></script>
 		<script src="lib/schema.js"></script>
+		<script src="lib/changelog.js"></script>
 		<script src="popup.js"></script>
 	</body>
 </html>

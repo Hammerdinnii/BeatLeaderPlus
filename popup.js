@@ -1,25 +1,13 @@
-/*
- * BeatLeaderPlus – toolbar popup.
- *
- * Shows (configurable in options → Popup):
- *   - master on/off switch
- *   - replay actions for the active tab (copy link with settings, screenshot, clip, open the
- *     BL+ tab of the replayer's Settings menu, camera mode / preset) – sent to the tab's content
- *     script, which forwards them to the replay page runtime
- *   - user-selected quick toggles (any boolean setting from lib/schema.js)
- */
 (function () {
 	'use strict';
 
-	const {utils: U, storage, i18n, schema} = window.BLP;
+	const {utils: U, storage, i18n, schema, changelog} = window.BLP;
 	const t = (k, v) => i18n.t(k, v);
 	const h = U.h;
 	const $ = id => document.getElementById(id);
 
 	let settings = null;
 	let activeTab = null;
-
-	/* ------------------------------------------------------------------ helpers */
 
 	function status(text, ms = 2500) {
 		$('status').textContent = text || '';
@@ -63,8 +51,6 @@
 		document.body.classList.toggle('compact', !!settings.popup.compact);
 	}
 
-	/* ------------------------------------------------------------------ sections */
-
 	function renderToggles() {
 		const box = $('toggles');
 		box.textContent = '';
@@ -82,6 +68,21 @@
 			box.appendChild(h('label', {class: 'toggle-row'}, h('span', null, t(schema.labelKey(field))), h('span', {class: 'switch'}, input, h('span', {class: 'slider'}))));
 		}
 		$('toggleSection').classList.toggle('hidden', !box.childNodes.length);
+	}
+
+	async function renderNews() {
+		const log = await changelog.takeNews();
+		if (!log.length) return;
+		$('news').append(...changelog.elements(log));
+		$('newsAll').addEventListener('click', () => {
+			chrome.runtime.sendMessage({type: 'openOptions', section: 'changelog'}, () => window.close());
+		});
+		const show = on => {
+			$('newsSection').classList.toggle('hidden', !on);
+			document.body.classList.toggle('news', on);
+		};
+		$('newsClose').addEventListener('click', () => show(false));
+		show(true);
 	}
 
 	async function renderReplay(pageInfo) {
@@ -159,8 +160,6 @@
 		}
 	}
 
-	/* ------------------------------------------------------------------ init */
-
 	async function init() {
 		settings = await storage.loadSettings();
 		i18n.setLocale(settings.general.language);
@@ -182,13 +181,13 @@
 			window.close();
 		});
 		renderToggles();
+		await renderNews();
 
 		[activeTab] = await chrome.tabs.query({active: true, currentWindow: true});
 		let pageInfo = null;
 		try {
 			pageInfo = await sendToTab({type: 'blp:pageInfo'});
 		} catch (e) {
-			/* not a BeatLeader tab */
 		}
 		renderReplay(pageInfo);
 	}

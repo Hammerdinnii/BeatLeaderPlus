@@ -1,16 +1,3 @@
-/*
- * BeatLeaderPlus – export & sharing (PAGE world).
- *
- * Added to the replayer's right-click menu (next to its own "Copy URL …" items) and to
- * Settings → BL+:
- *
- *   - "Copy URL with BL+ camera and colors": the replayer's own parameters (time, speed, jd,
- *     cpx/cpy/cpz/crx/cry, forceFpv) plus BLP-only state (orbit / follow camera, note / trail
- *     colors, styles, accuracy heat) packed into blpCfg (deflate + base64url). blpCfg is applied
- *     as session-only overrides when the link is opened with BeatLeaderPlus installed.
- *   - screenshots at any resolution
- *   - clip recording of the WebGL canvas with MediaRecorder (+ song audio)
- */
 (function () {
 	'use strict';
 
@@ -22,14 +9,14 @@
 	let ctx = null;
 	const clip = {rec: null, out: null, g: null, timer: null, chunks: [], audio: null, startedAt: 0, lastRender: -1};
 	const KEEP_PARAMS = ['scoreId', 'link', 'playlist', 'id', 'difficulty', 'mode', 'playerID', 'hash', 'context'];
-
-	/* ------------------------------------------------------------------ share link */
+	if (R.viewer) KEEP_PARAMS.push('map', 'bsor', 'mapLink', 'env', 'whole', 'mirror');
 
 	function cameraConfig(mode) {
 		const c = R.settings.camera;
 		const out = {mode, fov: c.fov, smoothing: c.smoothing};
 		if (mode === 'orbit') out.orbit = c.orbit;
 		if (mode === 'follow') out.follow = c.follow;
+		if (mode === 'auto') out.auto = c.auto;
 		return out;
 	}
 
@@ -67,7 +54,9 @@
 			const mode = R.camera ? R.camera.mode : 'default';
 			const el = ctx.mainCamera;
 			const lc = el && el.components['look-controls'];
-			if ((mode === 'default' || mode === 'transition') && el && lc && lc.pitchObject) {
+			if (R.viewer && (mode === 'default' || mode === 'transition')) {
+				for (const [k, v] of new URLSearchParams(ctx.bsr.cameras.positionQuery())) url.searchParams.set(k, v);
+			} else if ((mode === 'default' || mode === 'transition') && el && lc && lc.pitchObject) {
 				const p = el.object3D.position;
 				url.searchParams.set('cpx', p.x.toFixed(3));
 				url.searchParams.set('cpy', p.y.toFixed(3));
@@ -76,12 +65,12 @@
 				url.searchParams.set('cry', lc.yawObject.rotation.y.toFixed(3));
 			} else if (mode === 'pov') {
 				url.searchParams.set('forceFpv', '1');
-			} else if (mode === 'orbit' || mode === 'follow') {
+			} else if (mode === 'orbit' || mode === 'follow' || mode === 'auto') {
 				url.searchParams.set('blpMode', mode);
 				cfg.camera = cameraConfig(mode);
 			}
 		}
-		if (L.includeColors) {
+		if (L.includeColors && !R.viewer) {
 			const v = visualsConfig();
 			if (Object.keys(v).length) cfg.visuals = v;
 		}
@@ -96,7 +85,6 @@
 		return link;
 	}
 
-	/** Apply blpCfg from the URL as session-only overrides (never saved). */
 	async function applyLinkConfig() {
 		const packed = new URLSearchParams(location.search).get('blpCfg');
 		if (!packed) return;
@@ -105,7 +93,7 @@
 			const allowed = {};
 			if (U.isObject(cfg.camera)) {
 				const cam = {};
-				for (const k of ['fov', 'smoothing', 'orbit', 'follow']) if (cfg.camera[k] !== undefined) cam[k] = cfg.camera[k];
+				for (const k of ['fov', 'smoothing', 'orbit', 'follow', 'auto']) if (cfg.camera[k] !== undefined) cam[k] = cfg.camera[k];
 				allowed.camera = cam;
 			}
 			if (U.isObject(cfg.visuals)) {
@@ -119,8 +107,6 @@
 			R.log.warn('invalid blpCfg parameter', e);
 		}
 	}
-
-	/* ------------------------------------------------------------------ screenshot */
 
 	const pictureFilter = () => (R.pictureFilter && R.pictureFilter()) || 'none';
 
@@ -165,7 +151,6 @@
 			}
 			renderer.render(scene.object3D, camera);
 			if (R.saberBloom) R.saberBloom.apply(camera);
-			// Must read synchronously, before the browser composites and clears the buffer.
 			return {url: gl.toDataURL('image/png'), w: width, h: height};
 		} finally {
 			renderer.setPixelRatio(pr);
@@ -177,18 +162,26 @@
 		}
 	}
 
+	async function renderScene(w, h) {
+		if (R.viewer) {
+			const canvas = await R.viewer.capture(w, h);
+			return {image: canvas, w: canvas.width, h: canvas.height};
+		}
+		const shot = renderToDataUrl(w, h);
+		return {image: await loadImage(shot.url), w: shot.w, h: shot.h};
+	}
+
 	async function screenshot() {
 		const s = R.settings.export.screenshot;
 		const w = s.useWindowSize ? 0 : U.clamp(Math.round(Number(s.width) || 1920), 320, 7680);
 		const h = s.useWindowSize ? 0 : U.clamp(Math.round(Number(s.height) || 1080), 240, 4320);
-		const shot = renderToDataUrl(w, h);
-		const img = await loadImage(shot.url);
+		const shot = await renderScene(w, h);
 		const out = document.createElement('canvas');
 		out.width = shot.w;
 		out.height = shot.h;
 		const g = out.getContext('2d');
-		g.filter = pictureFilter(); // brightness / contrast / saturation set in Settings → BL+
-		g.drawImage(img, 0, 0, shot.w, shot.h);
+		g.filter = pictureFilter();
+		g.drawImage(shot.image, 0, 0, shot.w, shot.h);
 		const mime = {png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp'}[s.format] || 'image/png';
 		const blob = await new Promise(resolve => out.toBlob(resolve, mime, 0.92));
 		U.downloadBlob(blob, baseFilename() + '.' + (s.format === 'jpeg' ? 'jpg' : s.format || 'png'));
@@ -196,13 +189,19 @@
 		return true;
 	}
 
-	/* ------------------------------------------------------------------ clip recording */
+	const officialClip = () => (R.viewer ? ctx.bsr.clip : null);
+
+	function openOfficialClip() {
+		if (!officialClip().open) officialClip().start();
+		return true;
+	}
 
 	function clipSupported() {
 		return !!(window.MediaRecorder && HTMLCanvasElement.prototype.captureStream);
 	}
 
 	function startClip() {
+		if (officialClip()) return openOfficialClip();
 		if (clip.rec) return stopClip();
 		if (!clipSupported()) {
 			R.api.notify(t('r.clipUnsupported'), 'fas fa-triangle-exclamation');
@@ -240,7 +239,6 @@
 				try {
 					clip.audio.node.disconnect(clip.audio.dest);
 				} catch (e) {
-					/* already disconnected */
 				}
 			}
 			stream.getTracks().forEach(tr => tr.stop());
@@ -262,11 +260,8 @@
 		return true;
 	}
 
-	/** Runs in the frame's tock (after rendering), while the WebGL buffer still holds the frame. */
 	function captureClipFrame() {
 		if (!clip.rec || !clip.g) return;
-		// Copy each drawn frame once, from the tock that follows its drawing. The replayer also runs
-		// tocks without drawing (and the FPS limiter skips frames), when the buffer may be cleared.
 		const renders = R.performance ? R.performance.renders : -1;
 		if (renders >= 0 && renders === clip.lastRender) return;
 		clip.lastRender = renders;
@@ -284,8 +279,6 @@
 		g.drawImage(gl, (W - dw) / 2, (H - dh) / 2, dw, dh);
 	}
 
-	/* ------------------------------------------------------------------ Settings → BL+ section */
-
 	function renderExport(body) {
 		const ui = R.ui;
 		const s = R.settings.export;
@@ -293,14 +286,14 @@
 			ui.row(
 				ui.button(t('r.copyLink'), () => copyLink().catch(e => R.ui.toast(String(e.message || e), 'error')), {icon: 'fas fa-link'}),
 				ui.button(t('r.screenshot'), () => screenshot().catch(e => R.ui.toast(String(e.message || e), 'error')), {icon: 'fas fa-camera'}),
-				clipSupported() ? ui.button(t(clip.rec ? 'r.clipStop' : 'r.clip'), startClip, {icon: clip.rec ? 'fas fa-stop' : 'fas fa-circle', active: !!clip.rec}) : null
+				!officialClip() && clipSupported() ? ui.button(t(clip.rec ? 'r.clipStop' : 'r.clip'), startClip, {icon: clip.rec ? 'fas fa-stop' : 'fas fa-circle', active: !!clip.rec}) : null
 			)
 		);
+		const shotSize = s.screenshot.useWindowSize ? t('f.export.screenshot.useWindowSize') : s.screenshot.width + '×' + s.screenshot.height;
+		if (officialClip()) return body.appendChild(ui.hint(shotSize));
 		body.appendChild(ui.range(t('f.export.clip.seconds'), {min: 2, max: 120, step: 1, value: s.clip.seconds, unit: 's'}, v => R.setPath('export.clip.seconds', v)));
-		body.appendChild(ui.hint((s.screenshot.useWindowSize ? t('f.export.screenshot.useWindowSize') : s.screenshot.width + '×' + s.screenshot.height) + ' · ' + s.clip.width + '×' + s.clip.height + ' ' + s.clip.fps + 'fps'));
+		body.appendChild(ui.hint(shotSize + ' · ' + s.clip.width + '×' + s.clip.height + ' ' + s.clip.fps + 'fps'));
 	}
-
-	/* ------------------------------------------------------------------ module */
 
 	R.exporter = {buildShareLink, copyLink, screenshot, startClip, stopClip};
 
@@ -316,15 +309,17 @@
 			R.onCommand('copyLink', () => copyLink());
 			R.onCommand('screenshot', () => screenshot());
 			R.onCommand('recordClip', () => startClip());
-			R.ui.addMenuItem({id: 'blpCopyURL', order: 10, icon: 'fas fa-link', label: () => t('r.menuCopyLink'), onClick: () => copyLink().catch(fail)});
+			R.ui.addMenuItem({id: 'blpCopyURL', order: 10, icon: 'fas fa-link', label: () => t(R.viewer ? 'r.menuCopyCamera' : 'r.menuCopyLink'), onClick: () => copyLink().catch(fail)});
 			R.ui.addMenuItem({id: 'blpScreenshot', order: 20, icon: 'fas fa-camera', label: () => t('r.menuScreenshot'), onClick: () => screenshot().catch(fail)});
-			R.ui.addMenuItem({
-				id: 'blpClip',
-				order: 30,
-				icon: 'fas fa-video',
-				label: () => (clip.rec ? t('r.menuClipStop') : t('r.menuClip', {s: R.settings.export.clip.seconds})),
-				onClick: startClip,
-			});
+			if (!officialClip()) {
+				R.ui.addMenuItem({
+					id: 'blpClip',
+					order: 30,
+					icon: 'fas fa-video',
+					label: () => (clip.rec ? t('r.menuClipStop') : t('r.menuClip', {s: R.settings.export.clip.seconds})),
+					onClick: startClip,
+				});
+			}
 			R.ui.addSettingsSection({id: 'export', order: 80, title: () => t('r.sect.export'), render: renderExport});
 			applyLinkConfig();
 		},

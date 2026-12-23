@@ -1,22 +1,3 @@
-/*
- * BeatLeaderPlus – website enhancements (content script, isolated world).
- *
- * Features (each individually switchable in options → Website enhancements):
- *   - "Download .bsor" and compare buttons next to every replay link
- *   - score comparison (select two scores → side-by-side modal)
- *   - auto-expand score details
- *   - quick filters (my scores, clan, high accuracy, full combo)
- *   - optional extra badges (misses / bad cuts / pauses / max combo) fetched from the API
- *   - a floating "dock" with page-specific actions (filters, comparison tray, profile statistics)
- *
- * Following and favoriting players and maps are BeatLeader's own: its follow button and
- * "Add to playlist".
- *
- * The BeatLeader website is a Svelte SPA. To stay robust against its re-renders we never move
- * or remove site nodes: we only add small sibling elements (marked with [data-blp-ui]) and use a
- * MutationObserver to process new content. Large UI (dock, modal, drawer) lives in fixed
- * containers appended to <body>, outside Svelte-managed trees.
- */
 (function () {
 	'use strict';
 
@@ -46,13 +27,15 @@
 
 	const ROW_SELECTOR = '.player-score, .song-scores > *, .score-row, .ranking-item, .player-row';
 
+	const KEPT_OPEN = ['blp-toasts', 'blp-tool', 'blp-news'];
+
 	const state = {
 		started: false,
 		observer: null,
 		compare: [],
 		filter: 'all',
 		dockOpen: false,
-		dockPos: {edge: 'bottom', pos: 0.5}, // the edge it sits on and where along it (0–1)
+		dockPos: {edge: 'bottom', pos: 0.5},
 		dockDragged: false,
 		dockBrand: null,
 		lastUrl: location.href,
@@ -61,6 +44,9 @@
 		badgeQueue: [],
 		badgeActive: 0,
 		hidden: false,
+		replay: '',
+		replayFrame: null,
+		replayObserver: null,
 	};
 
 	const settings = () => BLP.state.settings;
@@ -69,9 +55,7 @@
 		return !!(s && s.general.enabled && s.site.enabled);
 	};
 
-	/* ------------------------------------------------------------------ small UI helpers */
-
-	function toast(message, kind = 'info') {
+	function toast(message, kind = 'info', ms = 2800) {
 		const s = settings();
 		if (s && !s.general.showToasts && kind !== 'error') return;
 		let box = document.getElementById('blp-toasts');
@@ -81,11 +65,10 @@
 		}
 		const el = h('div', {class: 'blp-toast blp-toast-' + kind}, message);
 		box.appendChild(el);
-		setTimeout(() => el.classList.add('blp-toast-out'), 2800);
-		setTimeout(() => el.remove(), 3300);
+		setTimeout(() => el.classList.add('blp-toast-out'), ms);
+		setTimeout(() => el.remove(), ms + 500);
 	}
 
-	/** icon: Font Awesome classes (the site loads Font Awesome) or plain text such as ✕. */
 	function iconButton(icon, title, onClick, extraClass = '') {
 		return h(
 			'button',
@@ -117,9 +100,6 @@
 		return {type: path === '/' ? 'home' : 'other'};
 	}
 
-	/* ------------------------------------------------------------------ data */
-
-	/** Fetch a score from the API (through the background worker, cached). */
 	function getScore(scoreId) {
 		const key = String(scoreId);
 		if (!state.scoreCache.has(key)) {
@@ -129,8 +109,6 @@
 		}
 		return state.scoreCache.get(key);
 	}
-
-	/* ------------------------------------------------------------------ replay links */
 
 	async function downloadReplay(parsed, btn) {
 		btn && btn.classList.add('blp-busy');
@@ -147,20 +125,15 @@
 
 	function processReplayLinks() {
 		const s = settings().site;
-		document.querySelectorAll('a[href*="replay.beatleader."]').forEach(a => {
+		document.querySelectorAll('a[href*="replay.beatleader."], a[href*="replayer.beatleader."]').forEach(a => {
 			if (a.dataset.blpDone || a.closest('[data-blp-ui]')) return;
 			const parsed = U.parseReplayUrl(a.href);
 			if (!parsed) return;
 			a.dataset.blpDone = '1';
-			// Score rows put their icons in a grid that forces every item into a 22px cell
-			// (.buttons-container > span > *). There our buttons join the grid one by one, styled
-			// like the site's own, instead of as one group squeezed into a single cell.
 			const grid = a.parentElement && a.parentElement.parentElement && a.parentElement.parentElement.classList.contains('buttons-container') ? a.closest('.buttons-container') : null;
 			const buttons = [];
-			// The site reuses link elements for other scores, so read the link when clicked.
 			const current = () => U.parseReplayUrl(a.href) || parsed;
-			// The site has its own .bsor download icon, if the user turned it on.
-			const siteDownload = grid && Array.from(grid.querySelectorAll('a[href]')).some(x => /\.bsor(\?|$)/i.test(x.getAttribute('href')) && !/replay\.beatleader\./.test(x.href));
+			const siteDownload = grid && Array.from(grid.querySelectorAll('a[href]')).some(x => /\.bsor(\?|$)/i.test(x.getAttribute('href')) && !/replay(er)?\.beatleader\./.test(x.href));
 			if (s.downloadButton && !siteDownload) {
 				const b = iconButton('fas fa-download', t('site.download'), () => downloadReplay(current(), b), 'blp-dl');
 				buttons.push(b);
@@ -171,6 +144,9 @@
 				b.__blpScore = current;
 				buttons.push(b);
 			}
+			if (s.scoreCard && parsed.scoreId) {
+				buttons.push(iconButton('fas fa-image', t('site.scoreCard'), () => BLP.scoreCard.open(current().scoreId), 'blp-card-btn'));
+			}
 			let badges = null;
 			if (s.extraBadges && parsed.scoreId) {
 				badges = h('span', {class: 'blp-badges', 'data-blp-ui': '', dataset: {scoreId: parsed.scoreId}});
@@ -179,7 +155,6 @@
 			if (grid) {
 				buttons.forEach(b => b.classList.add('blp-site-icon'));
 				a.after(...buttons);
-				// Badges are wider than a grid cell: put them after the whole button layout.
 				if (badges) (grid.closest('.score-action-buttons-layout, .score-action-icons-layout') || grid).after(badges);
 			} else {
 				const group = h('span', {class: 'blp-actions', 'data-blp-ui': ''}, ...buttons);
@@ -189,8 +164,6 @@
 		});
 		refreshCompareButtons();
 	}
-
-	/* ------------------------------------------------------------------ auto expand */
 
 	function autoExpand() {
 		document.querySelectorAll('.beat-savior-reveal:not(.opened)').forEach(el => {
@@ -204,8 +177,6 @@
 			el.click();
 		});
 	}
-
-	/* ------------------------------------------------------------------ quick filters */
 
 	function rows() {
 		return Array.from(document.querySelectorAll(ROW_SELECTOR)).filter(r => !r.closest('[data-blp-ui]'));
@@ -249,7 +220,9 @@
 	}
 
 	function applyFilters() {
-		const active = settings().site.quickFilters ? state.filter : 'all';
+		const s = settings().site;
+		if (s.dock === 'never') state.filter = 'all';
+		const active = s.quickFilters ? state.filter : 'all';
 		for (const row of rows()) row.classList.toggle('blp-filtered-out', active !== 'all' && !rowMatches(row, active));
 	}
 
@@ -260,8 +233,6 @@
 		applyFilters();
 		renderDock();
 	}
-
-	/* ------------------------------------------------------------------ extra badges */
 
 	function observeBadges(el) {
 		if (!state.badgeObserver) {
@@ -307,8 +278,6 @@
 		add(t('site.badgePauses'), score.pauses, score.pauses ? 'blp-badge-warn' : '');
 		add(t('site.badgeCombo'), score.maxCombo);
 	}
-
-	/* ------------------------------------------------------------------ comparison */
 
 	function toggleCompare(scoreId) {
 		const id = String(scoreId);
@@ -459,8 +428,6 @@
 		return h('div', null, table, links);
 	}
 
-	/* ------------------------------------------------------------------ dock */
-
 	function dockEl() {
 		let dock = document.getElementById('blp-dock');
 		if (!dock) {
@@ -470,11 +437,9 @@
 		return dock;
 	}
 
-	/* ------------------------------------------------------------------ dock position (drag to move) */
-
 	const DOCK_EDGES = ['top', 'bottom', 'left', 'right'];
 	const DOCK_MARGIN = 8;
-	const DOCK_GAP = 14; // distance from the edge it sits on
+	const DOCK_GAP = 14;
 
 	const viewport = () => ({w: document.documentElement.clientWidth || window.innerWidth, h: window.innerHeight});
 
@@ -484,7 +449,6 @@
 		return {edge, pos};
 	}
 
-	/** The nearest edge to a point, and how far along that edge it is. */
 	function dockPosAt(x, y) {
 		const {w, h: hgt} = viewport();
 		const dist = {left: x, right: w - x, top: y, bottom: hgt - y};
@@ -493,11 +457,6 @@
 		return {edge, pos: U.clamp(vertical ? y / hgt : x / w, 0, 1)};
 	}
 
-	/**
-	 * Vertical along the left and right edges, horizontal along the top and bottom, so the open dock
-	 * runs along the edge instead of across the page. The BL+ button stays where it was put and the
-	 * other controls open towards the middle of the window.
-	 */
 	function setDockOrientation(dock, p) {
 		const vertical = p.edge === 'left' || p.edge === 'right';
 		dock.classList.toggle('blp-dock-v', vertical);
@@ -506,7 +465,6 @@
 		dock.dataset.edge = p.edge;
 	}
 
-	/** Offset of the BL+ button's centre inside the dock. */
 	function brandCenter(dock) {
 		const r = dock.getBoundingClientRect();
 		const brand = dock.querySelector('.blp-dock-brand');
@@ -525,7 +483,7 @@
 		const p = state.dockPos;
 		const {w, h: hgt} = viewport();
 		setDockOrientation(dock, p);
-		dock.style.left = '0px'; // measure at the origin, where nothing squeezes it
+		dock.style.left = '0px';
 		dock.style.top = '0px';
 		const c = brandCenter(dock);
 		if (p.edge === 'top' || p.edge === 'bottom') placeDock(dock, p.pos * w - c.x, p.edge === 'top' ? DOCK_GAP : hgt - c.h - DOCK_GAP, c);
@@ -543,7 +501,7 @@
 		const start = {x: e.clientX, y: e.clientY};
 		const c0 = brandCenter(dock);
 		const r0 = dock.getBoundingClientRect();
-		const grab = {x: start.x - (r0.left + c0.x), y: start.y - (r0.top + c0.y)}; // pointer vs. button centre
+		const grab = {x: start.x - (r0.left + c0.x), y: start.y - (r0.top + c0.y)};
 		let dragging = false;
 		const move = ev => {
 			if (!dragging) {
@@ -552,7 +510,6 @@
 				dock.classList.add('blp-dock-dragging');
 			}
 			ev.preventDefault();
-			// Follow the pointer, switching between vertical and horizontal as it nears another edge.
 			setDockOrientation(dock, dockPosAt(ev.clientX, ev.clientY));
 			const c = brandCenter(dock);
 			placeDock(dock, ev.clientX - grab.x - c.x, ev.clientY - grab.y - c.y, c);
@@ -564,7 +521,7 @@
 			if (!dragging) return;
 			dock.classList.remove('blp-dock-dragging');
 			state.dockPos = dockPosAt(ev.clientX, ev.clientY);
-			state.dockDragged = true; // the click that ends a drag doesn't open or close the dock
+			state.dockDragged = true;
 			setTimeout(() => (state.dockDragged = false), 0);
 			layoutDock(dock);
 			saveDockPos();
@@ -586,8 +543,56 @@
 		return (heading && heading.textContent.trim()) || title || '';
 	}
 
+	function readReplay() {
+		const frame = Array.from(document.querySelectorAll('iframe[src*="overlay=1"]')).find(f => U.REPLAY_HOST_RE.test(new URL(f.src, location.href).hostname));
+		if (frame !== state.replayFrame) {
+			if (state.replayObserver) state.replayObserver.disconnect();
+			state.replayFrame = frame || null;
+			state.replayObserver = frame ? new MutationObserver(watchReplay) : null;
+			if (frame) state.replayObserver.observe(frame, {attributes: true, attributeFilter: ['style']});
+		}
+		if (!frame || frame.style.display === 'none') return '';
+		const clip = frame.style.clipPath;
+		if (!clip || clip === 'none') return 'full';
+		return clip.startsWith('inset') ? '' : 'mini';
+	}
+
+	function watchReplay() {
+		const now = readReplay();
+		if (now === state.replay) return;
+		state.replay = now;
+		renderDock();
+	}
+
+	function dockHidden() {
+		const when = settings().site.dock;
+		return state.hidden || when === 'never' || state.replay === 'full' || (state.replay === 'mini' && when !== 'always');
+	}
+
+	function hideDock() {
+		storage.patchSettings({site: {dock: 'never'}}).catch(e => BLP.log.warn(e));
+		toast(t('site.dockHidden', {section: t('s.site')}), 'info', 6000);
+	}
+
+	function shortcutOf(id) {
+		const {enabled: on, bindings} = settings().hotkeys;
+		return on && bindings[id] ? t('site.shortcut', {key: U.formatHotkey(bindings[id])}) : '';
+	}
+
+	async function openTool(id) {
+		if (!enabled() || state.hidden || state.replay === 'full') return;
+		const info = pageInfo();
+		if (id !== 'profileStats') return BLP.siteTools.toggle(id, info);
+		if (!settings().site.profileStats) return;
+		if (BLP.profileStats.isOpen()) return BLP.profileStats.close();
+		if (info.type === 'profile') return BLP.profileStats.open(info.playerId, profileNameGuess() || info.playerId);
+		const me = await BLP.siteTools.me();
+		if (me) return BLP.profileStats.open(String(me.id), me.name);
+		BLP.siteTools.openPanel('profileStats', t('site.profileStats')).append(BLP.siteTools.askWhoIAm(() => openTool(id)));
+	}
+
 	function renderDock() {
-		if (!enabled() || state.hidden) {
+		if (!enabled() || dockHidden()) {
 			const d = document.getElementById('blp-dock');
 			if (d) d.remove();
 			return;
@@ -602,9 +607,12 @@
 			const id = info.playerId;
 			const name = profileNameGuess() || id;
 			if (s.profileStats && BLP.profileStats) {
-				items.push(h('button', {class: 'blp-chip', type: 'button', onclick: () => BLP.profileStats.open(id, name)}, t('site.profileStats')));
+				items.push(h('button', {class: 'blp-chip', type: 'button', title: shortcutOf('profileStats'), onclick: () => BLP.profileStats.open(id, name)}, t('site.profileStats')));
 			}
 		}
+
+		const tools = BLP.siteTools.chips(info);
+		if (tools.length) items.push(h('span', {class: 'blp-dock-group'}, tools.map(c => h('button', {class: 'blp-chip', type: 'button', title: shortcutOf(c.id), onclick: c.open}, c.label))));
 
 		if (s.quickFilters && rows().length) {
 			const chip = (key, label) => h('button', {class: 'blp-chip' + (state.filter === key ? ' blp-active' : ''), type: 'button', title: t('site.filterHint'), onclick: () => setFilter(key)}, label);
@@ -649,11 +657,9 @@
 			dock.remove();
 			return;
 		}
-		// Collapsed to the BL+ button until clicked. A dot marks an active filter or comparison.
 		const busy = state.filter !== 'all' || state.compare.length > 0;
 		dock.classList.toggle('blp-dock-open', state.dockOpen);
 		dock.style.setProperty('--blp-dock-scale', U.clamp(Number(s.dockSize) || 100, 60, 200) / 100);
-		// The same button every time, so it keeps keyboard focus and double-clicks reach it.
 		const brand = (state.dockBrand =
 			state.dockBrand ||
 			h(
@@ -676,11 +682,12 @@
 		brand.setAttribute('aria-expanded', String(state.dockOpen));
 		brand.querySelector('.blp-dock-dot').hidden = !(busy && !state.dockOpen);
 		dock.appendChild(brand);
-		if (state.dockOpen) items.forEach(i => dock.appendChild(i));
+		if (state.dockOpen) {
+			items.forEach(i => dock.appendChild(i));
+			dock.appendChild(iconButton('fas fa-eye-slash', t('site.dockHide'), hideDock, 'blp-dock-hide'));
+		}
 		layoutDock(dock);
 	}
-
-	/* ------------------------------------------------------------------ pagination (hotkeys) */
 
 	function clickPager(direction) {
 		const icon = direction > 0 ? '.fa-chevron-right' : '.fa-chevron-left';
@@ -697,11 +704,9 @@
 		return false;
 	}
 
-	/* ------------------------------------------------------------------ lifecycle */
-
 	function teardown() {
 		document.querySelectorAll('[data-blp-ui]').forEach(el => {
-			if (el.id !== 'blp-toasts') el.remove();
+			if (!KEPT_OPEN.includes(el.id)) el.remove();
 		});
 		document.querySelectorAll('[data-blp-done]').forEach(el => delete el.dataset.blpDone);
 		document.querySelectorAll('.blp-filtered-out').forEach(el => el.classList.remove('blp-filtered-out'));
@@ -715,6 +720,7 @@
 	function scan() {
 		if (!enabled()) {
 			teardown();
+			BLP.siteTools.closePanel();
 			return;
 		}
 		if (location.href !== state.lastUrl) {
@@ -727,24 +733,27 @@
 		if (!state.hidden) processReplayLinks();
 		if (s.autoExpandDetails) autoExpand();
 		applyFilters();
+		if (!state.hidden) BLP.siteTools.updateInline(pageInfo());
+		state.replay = readReplay();
 		renderDock();
 	}
 
 	const scheduleScan = U.debounce(scan, 200);
 
 	BLP.site = {
+		enabled,
+		getScore,
+		fetchStats,
 		async start() {
 			if (state.started) return;
 			state.started = true;
 			state.dockPos = cleanDockPos(((await storage.getLocal(D.KEYS.siteUi, {})) || {}).dock);
-			// Moved in another tab: follow it here too.
 			storage.onLocalChanged(D.KEYS.siteUi, ui => {
 				state.dockPos = cleanDockPos(ui && ui.dock);
 				layoutDock(document.getElementById('blp-dock'));
 			});
 			window.addEventListener('resize', U.debounce(() => layoutDock(document.getElementById('blp-dock')), 100));
 			state.observer = new MutationObserver(mutations => {
-				// Ignore mutations caused only by our own UI.
 				for (const m of mutations) {
 					const target = m.target;
 					if (target.nodeType === 1 && target.closest && target.closest('[data-blp-ui]')) continue;
@@ -754,27 +763,27 @@
 					return;
 				}
 			});
-			// href changes too: the site reuses link elements for other players and scores.
 			state.observer.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['href']});
 			window.addEventListener('popstate', scheduleScan);
-			// SPA route changes don't always produce DOM mutations quickly; poll the URL as a fallback.
 			setInterval(() => location.href !== state.lastUrl && scheduleScan(), 700);
 			scan();
 		},
 
-		/** Re-render after a settings change. */
 		refresh() {
 			teardown();
 			scan();
 		},
 
-		/** Toggle visibility of everything BLP injected into the website (overlay hotkey). */
 		toggleUi() {
 			state.hidden = !state.hidden;
 			document.documentElement.classList.toggle('blp-ui-hidden', state.hidden);
 			renderDock();
 			return !state.hidden;
 		},
+
+		renderDock,
+		openTool,
+		HMD_NAMES,
 
 		nextPage: () => clickPager(1),
 		prevPage: () => clickPager(-1),

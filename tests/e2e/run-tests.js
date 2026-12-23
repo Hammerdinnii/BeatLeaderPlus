@@ -1,11 +1,3 @@
-// End-to-end tests: loads the unpacked extension in Chromium and drives the real BeatLeader web
-// replayer, plus a small leaderboard page for the website features.
-//
-//   BL_REPLAYER_DIR=/path/to/BeatSaber-Web-Replays node tests/e2e/run-tests.js
-//
-// BL_REPLAYER_DIR is a checkout of github.com/BeatLeader/BeatSaber-Web-Replays, built with its own
-// `npm ci && npm run build` and otherwise unmodified (see tests/README.md). It is served at
-// https://replay.beatleader.com/ with the test map from its repository and a generated replay.
 const {chromium} = require('playwright');
 const fs = require('fs');
 const os = require('os');
@@ -55,7 +47,6 @@ function watch(page, label) {
 	check('service worker started', !!extId, extId);
 	sw.on('console', m => m.type() === 'error' && errors.push('[sw] ' + m.text()));
 
-	// Used by the website checks (comparison, stats) through the stubbed worker fetch.
 	const mockScore = {
 		id: 1001,
 		playerId: '111',
@@ -74,7 +65,6 @@ function watch(page, label) {
 		timepost: 1700000000,
 	};
 
-	// Everything the browser requests is answered locally; no network access is needed.
 	await context.route(/^https?:\/\//, route => {
 		const url = new URL(route.request().url());
 		if (url.host === 'replay.beatleader.com') {
@@ -88,16 +78,15 @@ function watch(page, label) {
 		if (url.href === fx.zipUrl) return route.fulfill({body: fx.mapZip, contentType: 'application/zip'});
 		if (url.host === 'api.beatleader.com') {
 			if (url.pathname === '/score/' + fx.scoreId) return route.fulfill({json: fx.score});
-			if (url.pathname === '/user') return route.fulfill({json: {}}); // not logged in
+			if (url.pathname === '/user') return route.fulfill({json: {}});
 			if (url.pathname === '/user/id' || url.pathname.startsWith('/watched/')) return route.fulfill({body: ''});
 			return route.fulfill({json: url.pathname.includes('/scores') ? {data: [mockScore]} : mockScore});
 		}
 		return route.fulfill({status: 404, body: ''});
 	});
 
-	await sleep(1500); // let onInstalled finish (it opens the options page)
+	await sleep(1500);
 
-	// Playwright cannot route requests made by an extension service worker, so stub fetch there.
 	const stubFetch = () =>
 		sw.evaluate(mock => {
 			if (self.__blpStubbed) return;
@@ -107,8 +96,6 @@ function watch(page, label) {
 			self.fetch = async (url, opts) => {
 				const u = String(url);
 				if (/api\.beatleader\.com\/player\/[^/]+\/scores/.test(u) && /count=100/.test(u)) {
-					// Profile stats: 100 ranked scores over 14 months (accuracy falls with stars), and for
-					// "recent" a few unranked plays in between that the stats leave out.
 					const scores = [];
 					for (let i = 0; i < 100; i++) {
 						const stars = 6 + ((i * 37) % 70) / 10;
@@ -142,7 +129,6 @@ function watch(page, label) {
 				}
 				if (/scorestats/.test(u)) return json({accuracyTracker: {accLeft: 113.1, accRight: 112.4}});
 				if (/api\.beatleader\.com\/player\/[^/?]+$/.test(u)) {
-					// Profiles by ID or alias, as the BeatLeader API resolves them.
 					const players = {111: {id: '111', name: 'Alice Real', alias: 'alice-cool'}, 222: {id: '222', name: 'Bob Real'}, 333: {id: '333', name: 'Carol Real'}, 444: {id: '444', name: 'Dave Real'}, 999: {id: '999', name: 'Me Real'}};
 					players['alice-cool'] = players[111];
 					const p = players[decodeURIComponent(u.split('/player/')[1])];
@@ -154,10 +140,8 @@ function watch(page, label) {
 		}, mockScore);
 	await stubFetch();
 
-	/* ------------------------------------------------------------ replay viewer (the real one) */
 	const page = await context.newPage();
 	watch(page, 'replay');
-	// Record the replayer's own hotkey notifications (A-Frame events bubble up to the document).
 	await page.addInitScript(() => {
 		window.__blpNotes = [];
 		document.addEventListener('showHotkeyNotification', e => window.__blpNotes.push(e.detail && e.detail.text), true);
@@ -173,17 +157,15 @@ function watch(page, label) {
 	await sleep(500);
 	const notes = await page.evaluate(() => {
 		const atLoad = window.__blpNotes.slice();
-		BLPR.api.notify('probe'); // proves the listener sees our notifications
+		BLPR.api.notify('probe');
 		return {atLoad, probe: window.__blpNotes.includes('probe')};
 	});
 	check('no "ready" notification when a replay loads', notes.probe && !notes.atLoad.some(n => /BeatLeaderPlus/.test(n)), notes);
-	// The replayer hides its control bar while playing until the mouse moves, like for a real user.
 	const wake = async () => {
 		await page.mouse.move(620, 640);
 		await page.mouse.move(640, 650);
 		await sleep(600);
 	};
-	// Flip one of the replayer's own settings checkboxes the way a click does.
 	const officialToggle = (id, on) =>
 		page.evaluate(
 			([id, on]) => {
@@ -208,7 +190,6 @@ function watch(page, label) {
 			document.getElementById('ctxMenu').style.display = 'none';
 		});
 
-	// Everything lives inside the replayer's own menus: no floating panel, launcher or HUD box.
 	const hooks = await page.evaluate(() => ({
 		settingsTab: !!document.querySelector('#settingsContainer .tab-buttons > #blpSettingsTab.settings-tab-button'),
 		settingsPane: !!document.querySelector('#settingsContainer .tab-content > #blpSettingsPane.settings-tab-pane'),
@@ -230,9 +211,7 @@ function watch(page, label) {
 	const t1 = await page.evaluate(() => ({time: BLPR.api.time(), playing: BLPR.api.isPlaying()}));
 	check('replay plays', t1.playing && t1.time > fx.firstNote - 0.9, t1);
 
-	// Settings → BL+
 	await page.keyboard.press('Backquote');
-	// The replayer shows its controls on its next frames; software rendering can be ~1 fps.
 	await page.waitForFunction(() => document.body.classList.contains('showControls') && document.getElementById('blpSettingsPane').classList.contains('active'), null, {timeout: 8000}).catch(() => null);
 	const settingsState = () =>
 		page.evaluate(() => ({
@@ -245,7 +224,7 @@ function watch(page, label) {
 	const controlsShown = await page.evaluate(() => document.body.classList.contains('showControls') && getComputedStyle(document.getElementById('blpSettingsPane')).display !== 'none');
 	check('` opens Settings → BL+ (visible while playing)', st.open && st.blp && st.tab && !st.official && controlsShown, [st, controlsShown]);
 	const sections = await page.evaluate(() => Array.from(document.querySelectorAll('#blpSettingsPane > .blp-r-section')).map(s => s.id.replace('blp-sec-', '')));
-	check('BL+ tab renders every section', sections.join() === 'notes,sabers,effects,visibility,picture,playback,timeline,performance,audio,export,hud,interface', sections);
+	check('BL+ tab renders every section', sections.join() === 'notes,sabers,effects,visibility,picture,playback,stats,timeline,performance,audio,export,hud,interface', sections);
 	await page.click('#settingsContainer .settings-tab-button >> nth=0');
 	st = await settingsState();
 	check("the replayer's own tabs keep working", st.open && !st.blp && st.official, st);
@@ -269,7 +248,6 @@ function watch(page, label) {
 	await sleep(200);
 	check('` closes the menu again', !(await settingsState()).open);
 
-	// Camera menu
 	await wake();
 	await page.click('.controlsCamera.desktopControl');
 	await sleep(300);
@@ -285,9 +263,8 @@ function watch(page, label) {
 		active: document.getElementById('blpCameraPane').classList.contains('active'),
 		sections: Array.from(document.querySelectorAll('#blpCameraPane > .blp-r-section > .blp-r-header')).map(e => e.textContent),
 	}));
-	check('BL+ camera tab starts with first person, then ortho', camTab.active && camTab.sections.length === 6 && camTab.sections[0] === 'First person' && camTab.sections[1] === 'Orthographic views', camTab);
+	check('BL+ camera tab starts with first person, then ortho', camTab.active && camTab.sections.length === 7 && camTab.sections[0] === 'First person' && camTab.sections[1] === 'Orthographic views', camTab);
 	if (process.env.BLP_SHOTS) await page.locator('#cameraSettingsContainer').screenshot({path: path.join(process.env.BLP_SHOTS, 'camera-tab.png')});
-	// Its first-person and ortho controls are the replayer's own settings, in both directions.
 	const fpvSection = '#blpCameraPane > .blp-r-section:nth-child(1)';
 	await page.click(fpvSection + ' .blp-r-toggle .switch >> nth=0');
 	await sleep(500);
@@ -309,13 +286,11 @@ function watch(page, label) {
 	}, fpvSection);
 	await sleep(400);
 	const fov = await page.evaluate(() => ({setting: Number(BLPR.official.get('fov')), slider: document.getElementById('fov').value, label: document.getElementById('fovLabel').textContent, camera: BLPR.ctx.povCamera.getAttribute('camera').fov}));
-	// (the label's ° goes through the replayer's own bundle, which the test server sends without a charset)
 	check('BL+ field of view changes the replayer\'s own FPV setting', fov.setting === 95 && fov.slider === '95' && /^95/.test(fov.label) && Number(fov.camera) === 95, fov);
 	await officialRange('cameraZPosition', 2.5);
 	await sleep(500);
 	check('changing it in the FPV tab updates the BL+ tab', (await rangeIn(fpvSection, 'Z position offset')) === '2.5', await rangeIn(fpvSection, 'Z position offset'));
 	const orthoSection = '#blpCameraPane > .blp-r-section:nth-child(2)';
-	// The replayer hides its menus while playing once the mouse rests; click the way a user's click lands.
 	await page.locator(orthoSection + ' .blp-r-toggle .switch').first().evaluate(el => el.click());
 	await sleep(500);
 	const ortho = await page.evaluate(sel => ({top: BLPR.official.get('orthographicTopEnabled'), box: document.getElementById('orthographicTopEnabled').checked, ranges: document.querySelectorAll(sel + ' .blp-r-range').length}), orthoSection);
@@ -323,7 +298,6 @@ function watch(page, label) {
 	await officialToggle('orthographicTopEnabled', false);
 	await officialRange('cameraZPosition', 1);
 	await officialRange('fov', 60);
-	// BL+ additions to the first-person camera: offsets, smoothing and a level horizon.
 	const wasPlaying = await page.evaluate(() => BLPR.api.isPlaying());
 	await page.evaluate(() => BLPR.patchSettings({camera: {fpv: {height: 0.5, side: 0, smoothing: 0, levelHorizon: true}}}));
 	await page.evaluate(() => BLPR.api.play());
@@ -336,13 +310,12 @@ function watch(page, label) {
 	check('first-person height offset and level horizon', Math.abs(rig.dy - 0.5) < 0.02 && Math.abs(rig.roll - Math.PI) < 1e-6, rig);
 	await page.evaluate(() => BLPR.patchSettings({camera: {fpv: {height: 0, side: 0, smoothing: 50, levelHorizon: false}}}));
 	if (!wasPlaying) await page.evaluate(() => BLPR.api.pause());
-	await page.keyboard.press('Shift+KeyF'); // the replayer's own FPV hotkey
+	await page.keyboard.press('Shift+KeyF');
 	await sleep(400);
 	check('the replayer\'s Shift+F keeps BL+ in step', await page.evaluate(() => !BLPR.ctx.cameraMover().pov && BLPR.camera.mode === 'default'));
-	await page.evaluate(() => window.changeCameraTab(0)); // its menus are hidden by now (mouse idle while playing)
+	await page.evaluate(() => window.changeCameraTab(0));
 	await closeMenus();
 
-	// Camera modes
 	const camPos = () =>
 		page.evaluate(() => {
 			const p = BLPR.ctx.mainCamera.object3D.position;
@@ -351,7 +324,6 @@ function watch(page, label) {
 	await page.evaluate(() => BLPR.camera.setMode('orbit'));
 	await sleep(800);
 	const orbitA = await camPos();
-	// Headless software rendering runs the replayer at about one frame a second: wait for frames.
 	await page.waitForFunction(a => {
 		const p = BLPR.ctx.mainCamera.object3D.position;
 		return [p.x, p.y, p.z].some((v, i) => Math.abs(Math.round(v * 100) / 100 - a[i]) > 0.005);
@@ -387,9 +359,7 @@ function watch(page, label) {
 	const top = await camPos();
 	check('preset hotkey Shift+2 (Top Down) moves camera up', top[1] > 5, top);
 
-	// Camera path record + play
 	await page.evaluate(() => BLPR.camera.setMode('orbit'));
-	// Headless software rendering runs the real replayer at a few frames per second, so record longer.
 	await page.keyboard.press('Shift+KeyG');
 	await sleep(3000);
 	await page.keyboard.press('Shift+KeyG');
@@ -403,10 +373,39 @@ function watch(page, label) {
 	await page.keyboard.press('KeyG');
 	await page.evaluate(() => BLPR.camera.setMode('default'));
 
-	// Visuals (saber colours stay with the replayer's own colour pickers)
+	const autoFrom = await page.evaluate(() => BLPR.api.time());
+	const auto = await page.evaluate(() => {
+		BLPR.api.pause();
+		BLPR.camera.setMode('auto');
+		const shots = BLPR.camera.autoShots();
+		const last = shots[shots.length - 1];
+		BLPR.api.seek((last.start + last.end) / 2);
+		return {mode: BLPR.camera.mode, shots: shots.length, end: last.end, duration: BLPR.api.duration(), wantFov: BLP.autoCamera.SHOTS[last.shot].fov};
+	});
+	await sleep(2000);
+	auto.fov = await page.evaluate(() => BLPR.ctx.mainCamera.components.camera.data.fov);
+	check('auto camera plans the song and uses the shot at the current time', auto.mode === 'auto' && auto.shots > 3 && auto.end === auto.duration && auto.fov === auto.wantFov, auto);
+	await page.mouse.click(640, 300);
+	await sleep(500);
+	const autoClicked = await page.evaluate(() => {
+		BLPR.api.pause();
+		return BLPR.camera.mode;
+	});
+	await page.mouse.move(640, 300);
+	await page.mouse.down();
+	await page.mouse.move(700, 300, {steps: 5});
+	await page.mouse.up();
+	await sleep(500);
+	const autoDragged = await page.evaluate(() => BLPR.camera.mode);
+	check('a click keeps the auto camera, a drag takes over', autoClicked === 'auto' && autoDragged === 'default', [autoClicked, autoDragged]);
+	await page.evaluate(time => {
+		BLPR.camera.setMode('default');
+		BLPR.api.seek(time);
+	}, autoFrom);
+	await sleep(1000);
+
 	await page.evaluate(() => BLPR.patchSettings({visuals: {sabers: {trailOverride: true, trailWidth: 50}, notes: {override: true, left: '#ffff00', right: '#00ffff'}}}));
 	await sleep(600);
-	// The trail is patched on the next frame; headless rendering can take a while to draw one.
 	await page.waitForFunction(() => BLPR.ctx.leftSaber.components.trail.material.vertexShader.includes('blpWidth'), null, {timeout: 5000}).catch(() => null);
 	const vis = await page.evaluate(() => ({
 		bg: Object.assign({}, BLPR.ctx.beatGenerator().colors),
@@ -435,7 +434,6 @@ function watch(page, label) {
 		const out = [];
 		for (const c of BLPR.ctx.beatContainer.children) {
 			const beat = c.components && c.components.beat;
-			// Pooled notes get new replay notes between frames; compare the ones tinted for their current note.
 			if (!beat || !beat.replayNote || beat.replayNote.score === undefined || c.__blpTintNote !== beat.replayNote) continue;
 			const mesh = beat.blockEl.getObject3D('mesh');
 			out.push(['#' + mesh.material.color.getHexString(), BLPR.heatColor(beat.replayNote.score).toLowerCase(), beat.replayNote.score]);
@@ -446,7 +444,6 @@ function watch(page, label) {
 	check('visibility restored', await page.evaluate(() => BLPR.ctx.leftSaber.object3D.layers.mask === 1));
 	await page.evaluate(() => BLPR.patchSettings({visuals: {accuracyHeat: {enabled: false}}}));
 
-	// Custom saber model: drop a file on Settings → BL+ → Sabers & trails
 	await page.evaluate(() => BLPR.patchSettings({visuals: {sabers: {style: 'custom'}}}));
 	await page.keyboard.press('Backquote');
 	await page.waitForSelector('#blp-sec-sabers .blp-r-drop', {timeout: 10000});
@@ -520,7 +517,6 @@ function watch(page, label) {
 	await page.waitForFunction(() => !BLPR.ctx.leftSaber.querySelector('.blp-saber-model'), null, {timeout: 10000}).catch(() => null);
 	const removed = await page.evaluate(() => ({left: !!BLPR.ctx.leftSaber.querySelector('.blp-saber-model'), right: !!BLPR.ctx.rightSaber.querySelector('.blp-saber-model'), leftBlade: BLPR.ctx.leftSaber.querySelector('.bladeContainer').object3D.visible}));
 	check('removing the left model brings back its default blade', !removed.left && removed.right && removed.leftBlade, removed);
-	// A real .saber file (Unity asset bundle) holding a different left and right saber.
 	const saberFile = fs.readFileSync(path.join(DIR, '..', 'fixtures', 'saber-unity2019.4-lz4.saber'));
 	await dropFile(saberFile.toString('base64'), 'saber-unity2019.4-lz4.saber');
 	await page
@@ -571,15 +567,12 @@ function watch(page, label) {
 	check('.saber files are read in a background worker on the replay page', parsedIn === 'worker', parsedIn);
 	check('.saber file: name and author from its descriptor', saberModel.status.length === 2 && saberModel.status.every(x => /Test Saber ✦ by BeatLeaderPlus tests · loaded/.test(x)), saberModel.status);
 
-	// Bloom on the parts that glow in the game (_Glow / _Bloom): copies on a layer no camera draws.
 	const glow = await page.evaluate(() => {
 		const copies = [];
 		BLPR.ctx.leftSaber.object3D.traverse(o => o.name === 'blpGlow' && copies.push({layer: o.layers.mask, mats: o.material.map(m => (m ? m.name || 'glow' : null)).length}));
 		return {count: BLPR.saberGlow.count(), layer: BLPR.saberGlow.layer, copies};
 	});
-	// Left saber: blade (_Glow 1) and handle (_Glow 1, own color); the accent (no glow) gets none.
 	check('glowing .saber parts get bloom copies on their own layer', glow.count === 3 && glow.copies.length === 2 && glow.copies.every(c => c.layer === 1 << glow.layer), glow);
-	// With BLP_SHOTS: a close-up of the paused sabers without and with bloom, to look at.
 	const closeUp = () =>
 		page.evaluate(() => {
 			BLPR.api.pause();
@@ -613,7 +606,6 @@ function watch(page, label) {
 		for (let i = 0; i < px.length; i += 4) if (px[i] + px[i + 1] + px[i + 2] > 30) lit++;
 		return {frames: BLPR.saberBloomStats.frames, lit, share: lit / (rt.width * rt.height), size: [rt.width, rt.height]};
 	});
-	// Lit around the sabers only: a whole lit image would mean it isn't cleared between frames.
 	check('bloom pass runs after the main view and lights only the glowing parts', bloom.frames > 2 && bloom.lit > 50 && bloom.share < 0.25, bloom);
 	await page.evaluate(() => BLPR.patchSettings({visuals: {sabers: {bloom: {enabled: false}}}}));
 	await sleep(600);
@@ -621,8 +613,6 @@ function watch(page, label) {
 	await sleep(1500);
 	check('bloom off: the pass stops', (await page.evaluate(() => BLPR.saberBloomStats.frames)) === bloomOff);
 
-	// A saber whose stick is Unity's built-in Cylinder, with TextMeshPro text (SDF font atlas), a
-	// legacy TextMesh, a mesh from another file and a trail renderer.
 	const extrasFile = fs.readFileSync(path.join(DIR, '..', 'fixtures', 'extras-unity2021.3.saber'));
 	await dropFile(extrasFile.toString('base64'), 'extras-unity2021.3.saber');
 	const extrasParts = () =>
@@ -655,8 +645,6 @@ function watch(page, label) {
 		extrasModel.right
 	);
 	check('notes list what the model skipped', extrasModel.notes.some(n => /trail renderer/.test(n)) && extrasModel.notes.some(n => /another file/.test(n)), extrasModel.notes);
-	// With BLP_SHOTS: the text and the stick seen from a camera of our own, 1.1 m in front of the
-	// text and a bit to the side (bloom included, as in BL+ screenshots).
 	const extrasShot = async name => {
 		if (!process.env.BLP_SHOTS) return;
 		const url = await page.evaluate(() => {
@@ -690,7 +678,6 @@ function watch(page, label) {
 		fs.writeFileSync(path.join(process.env.BLP_SHOTS, name), Buffer.from(url.split(',')[1], 'base64'));
 	};
 	await extrasShot('text-stick.png');
-	// Every shader, the text's included (compiled now even if the text is out of view), links.
 	const programs = await page.evaluate(() => {
 		const r = BLPR.ctx.renderer;
 		r.compile(BLPR.ctx.scene.object3D, BLPR.ctx.scene.camera);
@@ -698,8 +685,6 @@ function watch(page, label) {
 		return r.info.programs.map(p => ({ok: !!gl.getProgramParameter(p.program, gl.LINK_STATUS), text: gl.getAttribLocation(p.program, 'blpColor') >= 0}));
 	});
 	check('text shader compiles and links in the replayer', programs.some(p => p.text) && programs.every(p => p.ok), programs.filter(p => p.text || !p.ok));
-	// Bloom on the whole model: every part gets a glow copy (10: blade, handle, stick and text on the
-	// left; blade, drawn text and four built-in shapes on the right).
 	const framesBefore = await page.evaluate(() => BLPR.saberBloomStats.frames);
 	await page.evaluate(() => BLPR.patchSettings({visuals: {sabers: {bloom: {enabled: true, source: 'all', threshold: 50}}}}));
 	await page.waitForFunction(() => BLPR.saberGlow.count() === 10, null, {timeout: 20000}).catch(() => null);
@@ -717,7 +702,6 @@ function watch(page, label) {
 	await page.evaluate(() => BLPR.patchSettings({visuals: {sabers: {style: 'default', customModel: {left: '', right: ''}}}}));
 	await page.keyboard.press('Backquote');
 
-	// PP line inside the replayer's 3D score HUD
 	await sleep(1500);
 	const hudLine = await page.evaluate(() => {
 		const el = document.getElementById('blpHudPp');
@@ -729,7 +713,6 @@ function watch(page, label) {
 	check('PP line follows the replayer\'s "Show HUD"', await page.evaluate(() => document.getElementById('blpHudPp').object3D.visible === false));
 	await officialToggle('showHud', true);
 
-	// Score HUD size, height, color and parts
 	await page.evaluate(() => BLPR.patchSettings({overlay: {hud: {scale: 150, height: 0.3, colorOverride: true, color: '#ff0000', show: {combo: false}}}}));
 	await sleep(900);
 	const hudLook = await page.evaluate(() => {
@@ -746,10 +729,8 @@ function watch(page, label) {
 	});
 	check('HUD back to the replayer\'s own look', hudBack.scale === 1 && hudBack.y === 0 && hudBack.combo !== 0 && /^#fafafa$/i.test(hudBack.color), hudBack);
 
-	// Note size, wall opacity and picture
 	await page.evaluate(() => BLPR.patchSettings({visuals: {notes: {size: 130, wallOpacity: 40}, picture: {brightness: 120, contrast: 100, saturation: 80}}}));
 	await sleep(1200);
-	// Walls spawned since the last frame get their opacity on the next one; headless frames are slow.
 	await page
 		.waitForFunction(
 			() =>
@@ -783,7 +764,6 @@ function watch(page, label) {
 	}));
 	check('note size and picture reset cleanly', looksBack.notes && looksBack.filter === '', looksBack);
 
-	// Playback
 	const beforeStep = await page.evaluate(() => BLPR.api.time());
 	await page.keyboard.press('BracketRight');
 	await sleep(300);
@@ -804,7 +784,7 @@ function watch(page, label) {
 	check("bookmark flag on the replayer's timeline", await page.evaluate(() => document.querySelectorAll('#timeline .blp-r-bookmark-mark').length === 1));
 	await page.evaluate(() => BLPR.patchSettings({playback: {persistSpeed: true}}));
 	await page.evaluate(() => {
-		BLPR.ctx.songControls().baseSongSpeed = 1.25; // as the replayer's speed slider / "=" key does
+		BLPR.ctx.songControls().baseSongSpeed = 1.25;
 	});
 	await sleep(1200);
 	const rt = await sw.evaluate(() => chrome.storage.local.get('blp_runtime'));
@@ -821,8 +801,6 @@ function watch(page, label) {
 	check('A-B loop (T) jumps back', loopNow < loopT + 1.2, [loopT, loopNow]);
 	await page.keyboard.press('Shift+KeyT');
 
-	// "Also slow down on low-accuracy cuts" and the replayer's own "Change speed around mistakes"
-	// are one switch: either one turns both on or off.
 	const windows = () => page.evaluate(() => BLPR.ctx.songControls().missWindows.length);
 	const slowState = () =>
 		page.evaluate(() => ({ours: BLPR.settings.playback.slowOnLowAcc, official: BLPR.official.get('autoSpeedControls'), box: document.getElementById('autoSpeedControls').checked}));
@@ -832,15 +810,14 @@ function watch(page, label) {
 	const slowOn = await slowState();
 	check("turning low-acc slow-mo on turns on the replayer's \"Change speed around mistakes\"", !slowBefore.ours && !slowBefore.official && slowOn.official === true && slowOn.box, [slowBefore, slowOn]);
 	const withLowAcc = await windows();
-	await page.evaluate(() => BLPR.patchSettings({playback: {lowAccThreshold: 1}})); // no cut scores below 1
+	await page.evaluate(() => BLPR.patchSettings({playback: {lowAccThreshold: 1}}));
 	await sleep(500);
 	const officialWindows = await windows();
 	await page.evaluate(() => BLPR.patchSettings({playback: {lowAccThreshold: 100}}));
 	await sleep(500);
 	check('low-acc cuts add slow-mo windows to the official ones', officialWindows > 0 && withLowAcc > officialWindows && (await windows()) === withLowAcc, [officialWindows, withLowAcc]);
-	await officialToggle('slowOnMiss', true); // any change makes the replayer recompute its windows
+	await officialToggle('slowOnMiss', true);
 	check('windows survive the replayer recomputing them', (await windows()) === withLowAcc);
-	// Paused inside the window, so slow software rendering can't run the song past it.
 	await page.evaluate(() => BLPR.api.pause());
 	await page.evaluate(t => BLPR.api.seek(t), fx.missTimes[2] - 0.1);
 	await sleep(500);
@@ -872,7 +849,6 @@ function watch(page, label) {
 	const tabOff = await slowState();
 	check('the switch in Settings → BL+ turns both on and off', tabOn.ours && tabOn.official && tabOn.box && !tabOff.ours && !tabOff.official && !tabOff.box, [tabOn, tabOff]);
 
-	// Pause at mistakes
 	await page.evaluate(() => BLPR.patchSettings({playback: {pauseOnMistakes: true}}));
 	const pauseFrom = fx.missTimes[3] - 1;
 	await page.evaluate(t => {
@@ -886,9 +862,56 @@ function watch(page, label) {
 	}, pauseFrom);
 	check('pause at mistakes stops on the next mistake', !paused.playing && paused.mistake && paused.time >= paused.mistake - 0.05 && paused.time < paused.mistake + 2, paused);
 	await page.evaluate(() => BLPR.patchSettings({playback: {pauseOnMistakes: false}}));
+	const stops = await page.evaluate(() => {
+		BLPR.api.pause();
+		BLPR.api.seek(0);
+		const out = [];
+		let last = -9;
+		for (const n of BLPR.replayInfo.notes) {
+			if (BLPR.api.noteKind(n) === 'good') continue;
+			if (n.time - last > 0.3) out.push(n.time);
+			last = n.time;
+		}
+		return out;
+	});
+	const jumped = [];
+	for (const key of ['e', 'e', 'q']) {
+		await page.keyboard.press(key);
+		await sleep(400);
+		jumped.push(await page.evaluate(() => BLPR.api.time()));
+	}
+	const wantJumps = [stops[0], stops[1], stops[0]].map(x => Math.max(0, x - 1));
+	check('E and Q jump to the next and previous mistake', stops.length > 1 && jumped.every((x, i) => Math.abs(x - wantJumps[i]) < 0.1), {jumped, wantJumps});
+
+	await page.keyboard.press('y');
+	await page.waitForSelector('#blpStats table', {timeout: 10000}).catch(() => null);
+	const lossSum = await page.evaluate(() => {
+		const {api, replayInfo} = BLPR;
+		const S = BLP.cutStats;
+		const s = S.summary(S.build(replayInfo.notes.map(n => Object.assign(api.cutPoints(n), {time: n.time, kind: api.noteKind(n), hand: api.noteHand(n), line: n.lineIndex, layer: n.lineLayer}))));
+		return {ours: 100 * (1 - s.lost.total / s.max), viewer: replayInfo.notes[replayInfo.notes.length - 1].accuracy, placed: s.hands.map(x => x.cells.reduce((sum, c) => sum + c.n, 0)), cuts: s.hands.map(x => x.cuts)};
+	});
+	check("points lost add up to the replayer's own accuracy", Math.abs(lossSum.ours - lossSum.viewer) < 1e-6, lossSum);
+	check('every full cut has its place in the 4×3 grid', lossSum.cuts[0] + lossSum.cuts[1] > 0 && String(lossSum.placed) === String(lossSum.cuts), lossSum);
+	await page.evaluate(() => BLPR.api.seek(BLPR.api.duration() * 0.6));
+	await sleep(700);
+	const live = await page.evaluate(() => document.querySelector('#blpStats').innerText);
+	check('Y shows the live stats panel', /Average cut/.test(live) && /Cut by position/.test(live) && /\d%/.test(live), live);
+	await page.click('#blpStats header button >> text=Report');
+	await page.click('#blpStats .blp-s-section');
+	await sleep(600);
+	const looped = await page.evaluate(() => ({loop: BLPR.playback.loop(), time: BLPR.api.time(), playing: BLPR.api.isPlaying(), on: document.querySelectorAll('.blp-s-section[aria-pressed="true"]').length}));
+	check('clicking a section of the report plays it in a loop', looped.on === 1 && looped.playing && looped.loop.a !== null && looped.time >= looped.loop.a - 0.1 && looped.time <= looped.loop.b + 0.2, looped);
+	await page.evaluate(() => {
+		BLPR.playback.clearLoop();
+		BLPR.api.pause();
+	});
+	await page.keyboard.press('y');
+	await sleep(300);
+	check('Y hides the panel again', await page.evaluate(() => !document.getElementById('blpStats')));
+
 	await page.evaluate(() => BLPR.api.play());
 
-	// Speed buttons in Settings → BL+ → Playback
 	await page.evaluate(() => BLPR.ui.refresh(true));
 	await sleep(300);
 	const speedButtons = await page.evaluate(() => Array.from(document.querySelectorAll('#blp-sec-playback .blp-r-btn')).map(b => b.textContent).filter(x => /x$/.test(x)));
@@ -897,8 +920,6 @@ function watch(page, label) {
 	check('speed buttons set the replayer speed', speedButtons.join(',') === '0.5x,0.75x,1x,1.25x' && (await page.evaluate(() => BLPR.api.getSpeed())) === 0.5, [speedButtons, await page.evaluate(() => BLPR.api.getSpeed())]);
 	await page.evaluate(() => BLPR.api.setSpeed(1));
 
-	// FPS limit: the replayer's render loop draws at most the chosen number of frames a second.
-	// Headless software rendering only manages a few frames a second, so test with 1 fps.
 	const perfNow = () => page.evaluate(() => ({renders: BLPR.performance.renders, skipped: BLPR.performance.skipped, at: performance.now()}));
 	await page.evaluate(() => BLPR.patchSettings({playback: {fpsLimit: 1}}));
 	await sleep(1500);
@@ -916,7 +937,6 @@ function watch(page, label) {
 	const fps3 = await perfNow();
 	check('with no limit every frame is drawn again', fps3.skipped === fps2.skipped && fps3.renders > fps2.renders, [fps2, fps3]);
 
-	// Right-click menu + export
 	await page.mouse.move(600, 300);
 	await page.mouse.click(600, 300, {button: 'right'});
 	await sleep(300);
@@ -934,7 +954,6 @@ function watch(page, label) {
 	const clipPath = await clipDl.path();
 	check('clip recorded as webm', clipDl.suggestedFilename().endsWith('.webm') && fs.statSync(clipPath).size > 1000, [clipDl.suggestedFilename(), fs.statSync(clipPath).size]);
 
-	// Extra hitsounds (bad cuts / misses / bombs) leave the replayer's own hitsound alone
 	const officialGain = await page.evaluate(() => BLPR.ctx.hitSound() && BLPR.ctx.hitSound().gainNode && BLPR.ctx.hitSound().gainNode.gain.value);
 	await page.evaluate(() => BLPR.patchSettings({audio: {enabled: true}}));
 	await sleep(800);
@@ -942,7 +961,6 @@ function watch(page, label) {
 	check('official hitsound untouched, slots shown in BL+ tab', audioState.official === officialGain && audioState.options === 3, [officialGain, audioState]);
 	await page.evaluate(() => BLPR.patchSettings({audio: {enabled: false}}));
 
-	// Shared link round trip (blpCfg + blpMode) and ?blpPanel=1
 	const page2 = await context.newPage();
 	watch(page2, 'replay-link');
 	const shareUrl = new URL(link);
@@ -956,11 +974,15 @@ function watch(page, label) {
 	check('shared link applies camera mode and opens Settings → BL+', shared.override && shared.mode === 'orbit' && shared.settingsOpen, shared);
 	await page2.close();
 
-	// Popup status command via content script
 	const popup = await context.newPage();
 	watch(popup, 'popup');
 	await popup.goto(`chrome-extension://${extId}/popup.html`);
+	await popup.waitForSelector('#news .release', {timeout: 10000});
+	await popup.click('#newsClose');
 	await popup.waitForSelector('#toggles .toggle-row', {timeout: 10000});
+	await popup.reload();
+	await popup.waitForSelector('#toggles .toggle-row', {timeout: 10000});
+	check('popup shows what is new only once', !(await popup.isVisible('#newsSection')));
 	check('popup renders quick toggles', (await popup.$$('#toggles .toggle-row')).length >= 4);
 	const status = await popup.evaluate(async () => {
 		const [tab] = await chrome.tabs.query({url: 'https://replay.beatleader.com/*'});
@@ -969,13 +991,12 @@ function watch(page, label) {
 	check('popup → content → page command round trip', status && status.ok && status.data.ready && status.data.camera.presets.length >= 5, status && status.data && status.data.camera && status.data.camera.mode);
 	await popup.close();
 
-	/* ------------------------------------------------------------ options page */
 	const opt = await context.newPage();
 	watch(opt, 'options');
 	await opt.goto(`chrome-extension://${extId}/options.html#camera`);
 	await opt.waitForSelector('.section', {timeout: 10000});
 	const counts = await opt.evaluate(() => ({sections: document.querySelectorAll('.section').length, rows: document.querySelectorAll('.row').length}));
-	check('options renders all sections', counts.sections === 12 && counts.rows > 120, counts);
+	check('options renders all sections', counts.sections === 13 && counts.rows > 120, counts);
 	await opt.fill('#search', 'field of view');
 	await sleep(200);
 	const visible = await opt.evaluate(() => Array.from(document.querySelectorAll('.section')).filter(s => !s.classList.contains('hidden')).map(s => s.id));
@@ -999,12 +1020,12 @@ function watch(page, label) {
 	const exported = await opt.evaluate(() => window.BLP.storage.exportAll());
 	check('export produces full config', exported.format === 'beatleaderplus-config' && exported.settings.camera.presets.length >= 5 && exported.data.cameraPaths.length >= 1);
 
-	/* ------------------------------------------------------------ website */
 	await stubFetch();
 	const site = await context.newPage();
 	watch(site, 'site');
 	await site.goto('https://beatleader.com/leaderboard/global/xyz789/1');
 	await site.waitForSelector('.blp-actions', {timeout: 10000});
+	check('the website doesn\'t show again what is new in the popup', !(await site.$('#blp-news')));
 	const dockClosed = await site.evaluate(() => ({
 		dock: Array.from(document.querySelectorAll('#blp-dock > *')).map(e => e.className),
 		dockText: document.getElementById('blp-dock').textContent,
@@ -1016,8 +1037,7 @@ function watch(page, label) {
 		items: document.querySelectorAll('#blp-dock > *').length,
 		text: document.getElementById('blp-dock').textContent,
 	}));
-	check('clicking BL+ opens the dock (filters only on a leaderboard)', dockOpen.open && dockOpen.items === 2, dockOpen);
-	// Favorites were removed: BeatLeader's own follow button and playlists cover them.
+	check('clicking BL+ opens the dock with the ranked tools and the filters', dockOpen.open && ['Play next', 'Goals', 'Weekly recap', 'Full combo'].every(x => dockOpen.text.includes(x)), dockOpen);
 	check('no favorites: no stars, dock button or filter', (await site.evaluate(() => document.querySelectorAll('.blp-star').length)) === 0 && !/favorite/i.test(dockOpen.text), dockOpen.text);
 	const siteInfo = await site.evaluate(() => ({
 		actions: document.querySelectorAll('.blp-actions').length,
@@ -1028,22 +1048,20 @@ function watch(page, label) {
 		rank1: getComputedStyle(document.querySelector('.badge')).getPropertyValue('--background-color').trim(),
 	}));
 	check('score action buttons injected', siteInfo.actions === 2 && siteInfo.dl === 3, siteInfo);
-	// Bob's row uses the site's real icon grid, which forces every item into a 22px cell.
 	const grid = await site.evaluate(() => {
 		const main = document.querySelector('.player-score:nth-child(2) .main-grid');
 		const box = main.getBoundingClientRect();
 		const ours = Array.from(main.querySelectorAll(':scope > span > .blp-site-icon')).map(b => {
 			const r = b.getBoundingClientRect();
-			return {cls: b.className.split(' ').find(c => /^blp-(dl|cmp)$/.test(c)), w: Math.round(r.width), h: Math.round(r.height), inside: r.left >= box.left - 0.5 && r.right <= box.right + 0.5 && r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5, hit: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === b};
+			return {cls: b.className.split(' ').find(c => /^blp-(dl|cmp|card-btn)$/.test(c)), w: Math.round(r.width), h: Math.round(r.height), inside: r.left >= box.left - 0.5 && r.right <= box.right + 0.5 && r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5, hit: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === b};
 		});
 		return {ours, wrapped: !!main.querySelector('.blp-actions'), cells: main.querySelectorAll(':scope > span > *').length};
 	});
-	check('BL+ buttons fit the site icon grid as separate cells', !grid.wrapped && grid.ours.length === 2 && grid.ours.every(b => b.w === 22 && b.h === 22 && b.inside && b.hit), grid);
+	check('BL+ buttons fit the site icon grid as separate cells', !grid.wrapped && grid.ours.length === 3 && grid.ours.every(b => b.w === 22 && b.h === 22 && b.inside && b.hit), grid);
 	check('dock shown on leaderboard', siteInfo.dock);
 	check('OLED theme applied to site', siteInfo.themed && siteInfo.bg === 'rgb(0, 0, 0)', siteInfo.bg);
 	check('rank #1 color re-mapped', siteInfo.rank1 === '#ffc400', siteInfo.rank1);
 
-	// The dock can be resized, and dragged to any edge, where it runs along that edge.
 	await opt.evaluate(() => window.BLP.storage.patchSettings({site: {dockSize: 150}}));
 	await site.waitForFunction(() => parseFloat(getComputedStyle(document.querySelector('#blp-dock .blp-dock-brand')).fontSize) > 20, null, {timeout: 5000}).catch(() => null);
 	const brandFont = await site.evaluate(() => parseFloat(getComputedStyle(document.querySelector('#blp-dock .blp-dock-brand')).fontSize));
@@ -1084,6 +1102,14 @@ function watch(page, label) {
 	await sleep(200);
 	check('next page hotkey clicks pagination', (await site.evaluate(() => window.__page)) === 2);
 	check('no "Open in Enhanced Replayer" button', await site.evaluate(() => !document.querySelector('.blp-enh, [title*="Enhanced"]')));
+	await site.click('.blp-card-btn');
+	await site.waitForSelector('#blp-tool canvas', {timeout: 10000}).catch(() => null);
+	const card = await site.evaluate(() => {
+		const c = document.querySelector('#blp-tool canvas');
+		return c && {width: c.width, label: c.getAttribute('aria-label'), buttons: Array.from(document.querySelectorAll('#blp-tool .blp-row-actions button')).map(b => b.textContent)};
+	});
+	check('score card shows the score as a picture', card && card.width === 1200 && /Alice on Mock Song/.test(card.label) && card.buttons.length === 2, card);
+	await site.keyboard.press('Escape');
 	await site.click('.blp-cmp');
 	await site.click('.player-score:nth-child(2) .blp-cmp');
 	await site.waitForSelector('#blp-modal .blp-cmp-table', {timeout: 10000}).catch(() => null);
@@ -1093,7 +1119,6 @@ function watch(page, label) {
 	check('comparison highlights better value', !!winner, winner);
 	await site.keyboard.press('Escape');
 
-	// Profile page: stats drawer. Following is BeatLeader's own: no BL+ Follow button.
 	await stubFetch();
 	await site.goto('https://beatleader.com/u/111');
 	await site.waitForSelector('#blp-dock', {timeout: 10000});
@@ -1106,7 +1131,6 @@ function watch(page, label) {
 	await site.waitForSelector('#blp-stats-drawer .blp-tile', {timeout: 10000}).catch(() => null);
 	await site.waitForFunction(() => Array.from(document.querySelectorAll('#blp-stats-drawer .blp-chart canvas')).filter(c => Number(c.dataset.marks) > 0).length === 4, null, {timeout: 10000}).catch(() => null);
 	const statsTitle = await site.evaluate(() => ({text: document.querySelector('#blp-stats-drawer .blp-stats-title').textContent, heading: (document.querySelector('h1') || {}).textContent || document.title, brokenAvatar: !!document.querySelector('#blp-stats-drawer .blp-stats-avatar')}));
-	// (The test server has no avatar images: a picture that fails to load is left out.)
 	check("stats title: the player's name from the API for this ID, not the page heading", statsTitle.text === 'BeatLeaderPlus stats · Alice Real' && !statsTitle.brokenAvatar, statsTitle);
 	const statsView = await site.evaluate(() => ({
 		tiles: Array.from(document.querySelectorAll('#blp-stats-drawer .blp-tile')).map(t => t.querySelector('.blp-tile-label').textContent + '=' + t.querySelector('.blp-tile-value').textContent),
@@ -1117,7 +1141,6 @@ function watch(page, label) {
 	}));
 	check('profile stats: 9 tiles (accuracy, FC, stars, top play, mistakes, each hand)', statsView.tiles.length === 9 && statsView.tiles.some(x => /^Left hand=11\d\.\d$/.test(x)) && statsView.tiles.some(x => /^Right hand=11\d\.\d$/.test(x)) && statsView.tiles.some(x => /^Top play=\d[\d,]*pp$/.test(x)), statsView.tiles);
 	check('profile stats: four charts over the 100 top scores', statsView.charts.join('|') === 'Accuracy vs star rating|Accuracy distribution|Accuracy over time|PP over time' && statsView.marks[0] === 100 && statsView.marks[2] === 100 && /100 top PP scores/.test(statsView.basis), statsView);
-	// Hover: the crosshair snaps to the nearest score and the tooltip names it, with its date.
 	const hoverTip = async index => {
 		const canvas = site.locator('#blp-stats-drawer .blp-chart canvas').nth(index);
 		await canvas.scrollIntoViewIfNeeded();
@@ -1134,7 +1157,6 @@ function watch(page, label) {
 	const barTip = await hoverTip(1);
 	check('hovering a distribution bar shows its range and count', /\d+–\d+%/.test(barTip) && /scores/.test(barTip), barTip);
 	await site.mouse.move(5, 5);
-	// Keyboard: focus the scatter and step through it with the arrow keys.
 	await site.locator('#blp-stats-drawer .blp-chart canvas').nth(0).focus();
 	await site.keyboard.press('ArrowRight');
 	const keyTip = await site.evaluate(() => document.querySelectorAll('#blp-stats-drawer .blp-tip')[0].textContent);
@@ -1144,7 +1166,6 @@ function watch(page, label) {
 		await hoverTip(2);
 		await site.locator('#blp-stats-drawer').screenshot({path: path.join(process.env.BLP_SHOTS, 'stats-drawer.png')});
 	}
-	// Wider view: the charts sit two by two and redraw at their new size.
 	await site.click('#blp-stats-drawer .blp-wide-btn');
 	await site
 		.waitForFunction(
@@ -1165,13 +1186,11 @@ function watch(page, label) {
 	const remembered = await sw.evaluate(() => chrome.storage.local.get('blp_site_ui'));
 	check('wider view is remembered', remembered.blp_site_ui && remembered.blp_site_ui.statsWide === true, remembered.blp_site_ui);
 	await site.click('#blp-stats-drawer .blp-wide-btn');
-	// Recent: ranked scores only (the unranked plays are left out).
 	await site.click('#blp-stats-drawer .blp-seg-btn >> text=Recent');
 	await site.waitForFunction(() => /recent ranked/.test(document.querySelector('#blp-stats-drawer .blp-drawer-body > p.blp-muted').textContent), null, {timeout: 5000}).catch(() => null);
 	await site.waitForFunction(() => Number((document.querySelectorAll('#blp-stats-drawer .blp-chart canvas')[2] || {dataset: {}}).dataset.marks) > 0, null, {timeout: 5000}).catch(() => null);
 	const recentView = await site.evaluate(() => ({basis: document.querySelector('#blp-stats-drawer .blp-drawer-body > p.blp-muted').textContent, marks: Array.from(document.querySelectorAll('#blp-stats-drawer .blp-chart canvas')).map(c => Number(c.dataset.marks || 0))}));
 	check('"Recent" shows the latest ranked scores only', /94 most recent ranked/.test(recentView.basis) && recentView.marks[2] === 94, recentView);
-	// The table: every score, sortable.
 	await site.click('#blp-stats-drawer .blp-scores summary');
 	const table = await site.evaluate(() => {
 		const rows = () => Array.from(document.querySelectorAll('#blp-stats-drawer .blp-scores-table tbody tr'));
@@ -1183,7 +1202,6 @@ function watch(page, label) {
 	});
 	check('scores table lists every score and sorts by a column', table.rows === 94 && table.sortedDesc && table.changed && /^\/leaderboard\/global\/lb\d+\/1$/.test(table.link), table);
 
-	/* ------------------------------------------------------------ errors */
 	console.log('\n--- console errors mentioning BLP ---');
 	for (const e of errors) console.log(e);
 	const failed = results.filter(r => !r.ok);

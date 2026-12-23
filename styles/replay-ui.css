@@ -1,24 +1,12 @@
-/*
- * BeatLeaderPlus – styles for the additions to the replayer's own interface.
- *
- * BeatLeaderPlus reuses the replayer's markup and classes (.toggleButton, .switch, .settingRange,
- * .settingButton, .tab-button, .menuitem, …) so it inherits their look. The rules below only fill
- * the gaps: layout inside the BL+ tabs (the replayer's panes are sized for a few short rows),
- * lists and button rows, the timeline markers and the screen flash. Every selector is
- * scoped to blp-r-* / #blp* ids so nothing of the replayer changes.
- */
-
 :root {
 	--blpr-text: #ececf4;
 	--blpr-muted: #a8a8ba;
-	--blpr-accent: rgba(142, 84, 233, 0.7); /* replayer's active tab colour */
+	--blpr-accent: rgba(142, 84, 233, 0.7);
 	--blpr-border: rgba(255, 255, 255, 0.12);
 	--blpr-bad: #ff5370;
 	--blpr-bookmark: #ffc93c;
 	--blpr-loop: #40c4ff;
 }
-
-/* ---------------------------------------------------------------- disabled / hidden states */
 
 .blp-r-disabled #blpSettingsTab,
 .blp-r-disabled #blpCameraTab,
@@ -28,13 +16,10 @@
 	display: none !important;
 }
 
-/* ---------------------------------------------------------------- BL+ tabs */
-
 .blp-r-tab-button i {
 	font-size: 0.85em;
 }
 
-/* The settings menu has no height limit; our pane holds several sections, so scroll it. */
 #blpSettingsPane {
 	max-height: min(62vh, 520px);
 	overflow-y: auto;
@@ -88,15 +73,12 @@
 	margin-left: 12px;
 }
 
-/* ---------------------------------------------------------------- controls */
-
 .blp-r-pane .toggleButton,
 .blp-r-camera-quick .toggleButton {
 	margin: 3px 0;
 	text-align: left;
 }
 
-/* Labels in the replayer are fixed 30px boxes meant for one-word captions. */
 .blp-r-pane .toggleButtonLabel,
 .blp-r-camera-quick .toggleButtonLabel {
 	width: auto;
@@ -228,8 +210,6 @@
 	margin: 0;
 }
 
-/* ---------------------------------------------------------------- saber model drop zone */
-
 .blp-r-drop {
 	margin: 4px 0 6px;
 	padding: 10px 8px;
@@ -272,8 +252,6 @@
 	pointer-events: none;
 }
 
-/* ---------------------------------------------------------------- camera menu quick block */
-
 .blp-r-camera-quick {
 	margin-top: 8px;
 	padding-top: 6px;
@@ -293,9 +271,6 @@
 	margin: 2px auto 0;
 }
 
-/* ---------------------------------------------------------------- right-click menu */
-
-/* Same row height as the replayer's own items, whose icons are 24px SVGs. */
 .blp-r-menuitem .menuitem-icon {
 	width: 24px;
 	height: 27px;
@@ -305,8 +280,6 @@
 .blp-r-menuitem .menuitem-icon i {
 	font-size: 14px;
 }
-
-/* ---------------------------------------------------------------- timeline markers */
 
 .blp-r-timeline-marks {
 	position: absolute;
@@ -342,7 +315,40 @@
 	background: transparent;
 }
 
-/* ---------------------------------------------------------------- effects & error toasts */
+.blp-r-clean,
+.blp-r-clean * {
+	cursor: none !important;
+}
+
+.blp-r-clean body *:not(#main-canvas):not(#stage):not(#view):not(#cinemaVideo):not(#blp-r-clean-hint) {
+	visibility: hidden !important;
+	pointer-events: none !important;
+}
+
+#blp-r-clean-hint {
+	position: fixed;
+	left: 50%;
+	top: 24px;
+	transform: translateX(-50%);
+	z-index: 2147483000;
+	padding: 8px 16px;
+	border-radius: 8px;
+	background: rgba(0, 0, 0, 0.75);
+	color: #fff;
+	font: 14px/1.4 system-ui, sans-serif;
+	pointer-events: none;
+	animation: blp-r-clean-hint 2.5s ease-in forwards;
+}
+
+@keyframes blp-r-clean-hint {
+	70% {
+		opacity: 1;
+	}
+
+	100% {
+		opacity: 0;
+	}
+}
 
 .blp-r-flash {
 	position: fixed;
@@ -382,4 +388,384 @@
 .blp-r-toast.blp-r-out {
 	opacity: 0;
 	transform: translateY(-6px);
+}
+
+.blp-n-open .tab-content > .tab-pane:not(#blpPane) {
+	display: none;
+}
+
+.blp-n-open .tab-button.active:not(#blpSettingsTab) {
+	background: transparent;
+	color: var(--dim);
+	box-shadow: none;
+}
+
+.blp-r-disabled #blpPane {
+	display: none;
+}
+
+#blpPane > div > h3 {
+	margin-top: 14px;
+}
+
+#blpPane .subTabs {
+	flex-wrap: wrap;
+	margin-bottom: 0;
+}
+
+#blpPane .blp-r-grid,
+#blpPane .blp-r-list {
+	margin: 0;
+}
+
+#blpPane .blp-r-list {
+	padding: 0 10px;
+	gap: 6px;
+}
+
+#blpPane .blp-r-list .hint {
+	margin-inline: 0;
+}
+
+#blpPane .blp-r-list-item {
+	gap: 6px;
+}
+
+#blpPane .blp-r-grow {
+	justify-content: flex-start;
+}
+
+.blp-n-row {
+	align-items: center;
+}
+
+.blp-n-row > .row {
+	flex: 1 1 0;
+	padding: 0;
+}
+
+.blp-n-row > .row.range .settingRange {
+	flex: 1 1 auto;
+}
+
+.blp-n-row > .settingSelect {
+	flex: 1 1 160px;
+	min-width: 0;
+}
+
+.blp-n-row .settingButton .icon {
+	width: 15px;
+	height: 15px;
+}
+
+.blp-n-field {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.blp-s {
+	--s-swing: #3987e5;
+	--s-aim: #d55181;
+	--s-mistakes: #c98500;
+	--s-ink: #efefef;
+	--s-muted: #a3a3b3;
+	--s-line: rgba(255, 255, 255, 0.12);
+	position: fixed;
+	z-index: 2147480000;
+	box-sizing: border-box;
+	width: 19em;
+	max-height: calc(100vh - 16px);
+	display: flex;
+	flex-direction: column;
+	border: 1px solid var(--s-line);
+	border-radius: 0.8em;
+	background: rgba(20, 20, 28, 0.92);
+	color: var(--s-ink);
+	font: calc(13px * var(--blp-s-scale, 1)) / 1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+	text-align: left;
+	user-select: none;
+}
+
+.blp-s header {
+	display: flex;
+	align-items: center;
+	gap: 0.6em;
+	padding: 0.5em 0.6em 0.5em 0.8em;
+	border-bottom: 1px solid var(--s-line);
+	cursor: move;
+	touch-action: none;
+}
+
+.blp-s button {
+	margin: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+
+.blp-s button:focus-visible {
+	outline: 2px solid var(--s-swing);
+	outline-offset: 1px;
+}
+
+.blp-s-seg {
+	display: inline-flex;
+	border-radius: 0.5em;
+	background: rgba(255, 255, 255, 0.08);
+}
+
+.blp-s .blp-s-seg button {
+	padding: 0.15em 0.6em;
+	border-radius: 0.5em;
+	color: var(--s-muted);
+}
+
+.blp-s .blp-s-seg button[aria-pressed='true'] {
+	background: rgba(255, 255, 255, 0.18);
+	color: var(--s-ink);
+}
+
+.blp-s .blp-s-close {
+	margin-left: auto;
+	padding: 0.1em 0.4em;
+	color: var(--s-muted);
+}
+
+.blp-s .blp-s-close:hover {
+	color: var(--s-ink);
+}
+
+.blp-s-body {
+	overflow-y: auto;
+	padding: 0.6em 0.8em 0.8em;
+}
+
+.blp-s table {
+	width: 100%;
+	border-collapse: collapse;
+	font-variant-numeric: tabular-nums;
+}
+
+.blp-s th,
+.blp-s td {
+	padding: 0.1em 0 0.1em 0.6em;
+	border: 0;
+	background: none;
+	color: inherit;
+	font-weight: 400;
+	text-align: right;
+}
+
+.blp-s th {
+	color: var(--s-muted);
+}
+
+.blp-s th[scope='row'] {
+	padding-left: 0;
+	text-align: left;
+	white-space: nowrap;
+}
+
+.blp-s-big td {
+	font-size: 1.25em;
+	font-weight: 600;
+}
+
+.blp-s-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-top: 0.8em;
+}
+
+.blp-s-body > .blp-s-head:first-child {
+	margin-top: 0;
+}
+
+.blp-s-head .blp-s-seg {
+	font-size: 0.85em;
+}
+
+.blp-s p {
+	margin: 0.4em 0;
+	color: var(--s-muted);
+}
+
+.blp-s-bar {
+	display: flex;
+	gap: 2px;
+	height: 0.7em;
+	margin: 0.4em 0;
+}
+
+.blp-s-bar i {
+	flex: 0 1 0;
+	border-radius: 2px;
+}
+
+.blp-s-legend {
+	display: grid;
+	grid-template-columns: repeat(3, 1fr);
+	color: var(--s-muted);
+}
+
+.blp-s-legend b {
+	display: block;
+	color: var(--s-ink);
+	font-weight: 600;
+}
+
+.blp-s-key {
+	display: inline-block;
+	width: 0.65em;
+	height: 0.65em;
+	margin-right: 0.35em;
+	border-radius: 2px;
+}
+
+.blp-s-swing {
+	background: var(--s-swing);
+}
+
+.blp-s-aim {
+	background: var(--s-aim);
+}
+
+.blp-s-mistakes {
+	background: var(--s-mistakes);
+}
+
+.blp-s-left {
+	background: #e0383e;
+}
+
+.blp-s-right {
+	background: #2f8fe0;
+}
+
+.blp-s-grid {
+	display: grid;
+	grid-template-columns: repeat(4, 1fr);
+	gap: 2px;
+	margin-top: 0.4em;
+}
+
+.blp-s-cell {
+	height: 2em;
+	border-radius: 3px;
+	background: rgba(255, 255, 255, 0.05);
+	font-variant-numeric: tabular-nums;
+	line-height: 2em;
+	text-align: center;
+}
+
+.blp-s .blp-s-section {
+	display: grid;
+	grid-template-columns: 1fr auto;
+	gap: 0 0.6em;
+	width: 100%;
+	margin-top: 0.3em;
+	padding: 0.35em 0.6em;
+	border: 1px solid var(--s-line);
+	border-radius: 0.5em;
+	text-align: left;
+	font-variant-numeric: tabular-nums;
+}
+
+.blp-s-section small {
+	grid-column: 1 / -1;
+	color: var(--s-muted);
+}
+
+.blp-s .blp-s-section:hover {
+	background: rgba(255, 255, 255, 0.08);
+}
+
+.blp-s .blp-s-section[aria-pressed='true'] {
+	border-color: var(--blpr-loop);
+}
+
+.blp-k {
+	width: 24em;
+	background: rgba(20, 20, 28, 0.8);
+}
+
+.blp-k header small {
+	color: var(--s-muted);
+}
+
+.blp-k .blp-s-close + .blp-s-close {
+	margin-left: 0;
+}
+
+.blp-k-list {
+	position: relative;
+	margin: 0.3em 0;
+	padding: 0;
+	overflow: hidden;
+	list-style: none;
+}
+
+.blp-k-list li {
+	position: absolute;
+	inset: 0 0 auto;
+	box-sizing: border-box;
+	height: 2em;
+	margin: 0;
+	padding: 0 0.8em;
+	display: flex;
+	align-items: center;
+	gap: 0.6em;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+	transition:
+		transform 0.4s ease,
+		opacity 0.4s ease;
+}
+
+.blp-k-list .blp-k-me {
+	z-index: 1;
+	background: #6d1f4b;
+}
+
+.blp-k-list .blp-k-out {
+	opacity: 0;
+}
+
+.blp-k-list b {
+	min-width: 2.6em;
+}
+
+.blp-k-name {
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.blp-k-list small,
+.blp-k-list li:not(.blp-k-me) b {
+	color: var(--s-muted);
+}
+
+.blp-k-list .blp-k-me small {
+	color: inherit;
+}
+
+.blp-k-drop {
+	color: #ff8f8f;
+	font-style: normal;
+	font-weight: 600;
+}
+
+.blp-k-acc {
+	min-width: 3.6em;
+	text-align: right;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.blp-k-list li {
+		transition: none;
+	}
 }

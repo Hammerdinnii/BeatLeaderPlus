@@ -1,20 +1,3 @@
-/*
- * BeatLeaderPlus – profile statistics drawer (content script, isolated world).
- *
- * Opened from the dock on /u/<id> pages. Loads the player's top 100 PP scores and last 100
- * scores from the public BeatLeader API (through the background worker). For the chosen set
- * (top 100, or recent ranked scores) it shows:
- *   - stat tiles: average / median / best accuracy, FC rate, average stars, top play,
- *     mistakes per play, average cut of the left and right hand
- *   - accuracy vs star rating (every score, with a trend line)
- *   - accuracy distribution
- *   - accuracy and PP over time (every score, with a 10-score average)
- *   - a sortable table of the scores
- *
- * Charts are drawn on <canvas> without a chart library and resize with the drawer, which can be
- * widened from its header. Hovering a chart (or focusing it and using the arrow keys) shows the
- * score, bar or date under the pointer; the table has every value without hovering.
- */
 (function () {
 	'use strict';
 
@@ -25,14 +8,11 @@
 	const h = U.h;
 
 	const DRAWER_ID = 'blp-stats-drawer';
-	const AVG_WINDOW = 10; // scores in the moving average of the over-time charts
-
-	/* ------------------------------------------------------------------ data */
+	const AVG_WINDOW = 10;
 
 	const accOf = s => (typeof s.accuracy === 'number' ? (s.accuracy <= 1.0001 ? s.accuracy * 100 : s.accuracy) : null);
 	const timeOf = s => Number(s.timepost || s.timeset) || 0;
 
-	/** The fields the drawer uses, from a BeatLeader API score. */
 	function toRow(s) {
 		const lb = s.leaderboard || {};
 		const song = lb.song || {};
@@ -54,7 +34,6 @@
 		};
 	}
 
-	/** The player's BeatLeader profile ({id, name, avatar, …}); the URL may use an alias. */
 	async function fetchPlayer(playerId) {
 		const p = await BLP.send('fetchJson', {url: `${U.API_BASE}/player/${encodeURIComponent(playerId)}`});
 		return p && p.id !== undefined && p.name ? p : null;
@@ -75,7 +54,6 @@
 		return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 	}
 
-	/** Least-squares line through (x, y): {slope, at(x)}, or null without enough spread. */
 	function trend(points) {
 		if (points.length < 3) return null;
 		const mx = mean(points.map(p => p.x));
@@ -91,12 +69,9 @@
 		return {slope, at: x => my + slope * (x - mx)};
 	}
 
-	/** Each row of `rows` (oldest first) with the average of `key` over it and the 9 before. */
 	function movingAverage(rows, key) {
 		return rows.map((r, i) => mean(rows.slice(Math.max(0, i - AVG_WINDOW + 1), i + 1).map(x => x[key])));
 	}
-
-	/* ------------------------------------------------------------------ formatting */
 
 	const fmtAcc = v => v.toFixed(2) + '%';
 	const fmtPp = v => Math.round(v).toLocaleString() + 'pp';
@@ -104,8 +79,6 @@
 	const fmtDay = s => new Date(s * 1000).toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'});
 	const mapLabel = r => r.song + (r.diff ? ' · ' + r.diff : '');
 	const mistakesLabel = r => (r.fc ? t('site.st.fc') : t('site.st.mistakes', {n: r.mistakes}));
-
-	/* ------------------------------------------------------------------ colors */
 
 	function relLum(color) {
 		const m = /^#?([0-9a-f]{6})$/i.exec(String(color).trim()) || /rgba?\((\d+),\s*(\d+),\s*(\d+)/i.exec(String(color));
@@ -118,10 +91,6 @@
 		return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 	}
 
-	/**
-	 * Chart colors for the drawer's background: scores in blue, averages and trends in magenta,
-	 * background scores in gray (validated pairs for dark and light surfaces).
-	 */
 	function palette(el) {
 		const cs = getComputedStyle(el);
 		const surface = cs.backgroundColor || '#14141c';
@@ -136,9 +105,6 @@
 		};
 	}
 
-	/* ------------------------------------------------------------------ scales */
-
-	/** Round tick values covering [min, max], about `count` of them. */
 	function niceTicks(min, max, count) {
 		if (!(max > min)) max = min + 1;
 		const raw = (max - min) / Math.max(1, count);
@@ -150,7 +116,6 @@
 		return ticks;
 	}
 
-	/** Month (or day, for short spans) boundaries between two times, at most `count`. */
 	function timeTicks(t0, t1, count) {
 		const days = (t1 - t0) / 86400;
 		const ticks = [];
@@ -172,8 +137,6 @@
 		return ticks;
 	}
 
-	/* ------------------------------------------------------------------ chart frame */
-
 	function setupCanvas(canvas, width, height) {
 		const dpr = window.devicePixelRatio || 1;
 		canvas.width = Math.round(width * dpr);
@@ -187,7 +150,6 @@
 		return ctx;
 	}
 
-	/** Gridlines with y labels, and x labels under the plot. */
 	function drawAxes(ctx, plot, c, yTicks, Y, yFmt, xTicks, X) {
 		ctx.lineWidth = 1;
 		ctx.strokeStyle = c.grid;
@@ -215,7 +177,7 @@
 	function dot(ctx, x, y, r, fill, stroke, c, hollow) {
 		ctx.beginPath();
 		ctx.arc(x, y, r + 2, 0, Math.PI * 2);
-		ctx.fillStyle = c.surface; // 2px surface ring keeps overlapping dots apart
+		ctx.fillStyle = c.surface;
 		ctx.fill();
 		ctx.beginPath();
 		ctx.arc(x, y, hollow ? r - 1 : r, 0, Math.PI * 2);
@@ -239,7 +201,6 @@
 		ctx.stroke();
 	}
 
-	/** Legend: [{kind: 'dot' | 'ring' | 'line' | 'bar', color, label}]. */
 	function legend(items) {
 		return h(
 			'div',
@@ -248,13 +209,6 @@
 		);
 	}
 
-	/**
-	 * A chart card: title, note, legend and a canvas with a hover layer. `draw(ctx, w, h, c)`
-	 * paints the chart and returns {plot, marks, mode}: each mark {px, py, d} (plus x0/x1 for
-	 * bars); mode 'x' snaps to the nearest mark by x (with a crosshair), 'point' to the nearest
-	 * dot, 'bar' to the bar under the pointer. `tip(d)` gives the tooltip {title, sub, rows:
-	 * [{value, label}]}; `active(ctx, mark, c)` draws the hover highlight.
-	 */
 	function chartCard({title, note, keys, height, draw, tip, active}) {
 		const canvas = h('canvas', {tabindex: '0', role: 'img', 'aria-label': title + (note ? '. ' + note : '')});
 		const tooltip = h('div', {class: 'blp-tip', role: 'status', hidden: ''});
@@ -266,10 +220,10 @@
 
 		function render() {
 			width = Math.max(240, Math.floor(plotEl.clientWidth || 380));
-			const c = palette(el); // the card's own background, for the rings around dots
+			const c = palette(el);
 			const ctx = setupCanvas(canvas, width, height);
 			geom = draw(ctx, width, height, c);
-			canvas.dataset.marks = String(geom.marks.length); // what a hover can land on (tests read it)
+			canvas.dataset.marks = String(geom.marks.length);
 			if (geom && current >= 0 && geom.marks[current]) {
 				const m = geom.marks[current];
 				if (geom.mode === 'x') {
@@ -326,7 +280,6 @@
 					best = i;
 				}
 			});
-			// A dot only has to be the closest within 24px; the crosshair takes any x.
 			return mode === 'point' && bestD > 24 ? -1 : best;
 		}
 
@@ -350,8 +303,6 @@
 		return {el, render, marks: () => (geom ? geom.marks : []), select};
 	}
 
-	/* ------------------------------------------------------------------ the charts */
-
 	const PAD = {l: 46, r: 14, t: 12, b: 26};
 
 	function plotOf(w, hgt) {
@@ -365,9 +316,8 @@
 		return {plot, marks: [], mode: 'point'};
 	}
 
-	/** Accuracy against star rating: one dot per score (filled = full combo) and a trend line. */
 	function accVsStars(rows) {
-		const pts = rows.filter(r => r.stars !== null).sort((a, b) => a.stars - b.stars); // arrow keys go by stars
+		const pts = rows.filter(r => r.stars !== null).sort((a, b) => a.stars - b.stars);
 		const fit = trend(pts.map(r => ({x: r.stars, y: r.acc})));
 		const note = fit ? t('site.st.trendNote', {n: (fit.slope >= 0 ? '+' : '') + fit.slope.toFixed(2)}) : t('site.st.eachScore');
 		return chartCard({
@@ -405,7 +355,6 @@
 		});
 	}
 
-	/** How many scores fall in each accuracy band (1% wide, 2% for a wide spread). */
 	function distribution(rows) {
 		const accs = rows.map(r => r.acc).sort((a, b) => a - b);
 		const lo = Math.floor(accs[Math.floor(accs.length * 0.05)]);
@@ -429,13 +378,12 @@
 				const yt = niceTicks(0, Math.max(...bins.map(b => b.n)), 4);
 				const Y = v => plot.b - (v / yt[yt.length - 1]) * (plot.b - plot.t);
 				const slot = (plot.r - plot.l) / bins.length;
-				const bw = Math.min(24, slot - 2); // thin bars; the slot's leftover is air
+				const bw = Math.min(24, slot - 2);
 				const X = i => plot.l + slot * i + slot / 2;
 				drawAxes(ctx, plot, c, yt, Y, v => String(v), bins.map((b, i) => ({v: i, label: b.label})), X);
 				const marks = bins.map((b, i) => ({px: X(i), py: Y(b.n), x0: plot.l + slot * i, x1: plot.l + slot * (i + 1), bw, d: b}));
 				ctx.fillStyle = c.series;
 				for (const m of marks) roundedBar(ctx, m.px - bw / 2, m.py, bw, plot.b - m.py);
-				// Label the tallest bar only; the others are in the tooltip and the axis.
 				const tallest = marks.reduce((a, b) => (b.d.n > a.d.n ? b : a), marks[0]);
 				if (tallest && tallest.d.n) {
 					ctx.fillStyle = c.axis;
@@ -471,7 +419,6 @@
 		ctx.fill();
 	}
 
-	/** A value per score over time (gray dots) with its 10-score average (magenta line). */
 	function overTime(rows, {title, key, fmt, axisFmt}) {
 		const chrono = rows.filter(r => r.time > 0).sort((a, b) => a.time - b.time);
 		const avg = movingAverage(chrono, key);
@@ -522,8 +469,6 @@
 		});
 	}
 
-	/* ------------------------------------------------------------------ tiles and table */
-
 	function tile(label, value, title) {
 		return h('div', {class: 'blp-tile', title: title || ''}, h('div', {class: 'blp-tile-value'}, value), h('div', {class: 'blp-tile-label'}, label));
 	}
@@ -549,7 +494,6 @@
 		return h('div', {class: 'blp-tiles'}, ...list);
 	}
 
-	/** Every score of the set, sortable by clicking a column. */
 	function scoreTable(rows) {
 		const cols = [
 			{key: 'song', label: t('site.st.map'), fmt: r => mapLabel(r), num: false},
@@ -612,10 +556,8 @@
 		return h('details', {class: 'blp-scores'}, h('summary', null, t('site.st.table', {n: rows.length})), h('div', {class: 'blp-scores-wrap'}, h('table', {class: 'blp-cmp-table blp-scores-table'}, h('thead', null, head), tbody)));
 	}
 
-	/* ------------------------------------------------------------------ drawer */
-
 	const SETS = ['top', 'recent'];
-	let state = null; // {playerId, top, recent, set, charts}
+	let state = null;
 
 	function rowsOf(set) {
 		const all = state[set].filter(r => r.acc !== null);
@@ -654,7 +596,6 @@
 		}
 		body.appendChild(h('p', {class: 'blp-muted'}, t('site.st.basis.' + state.set, {n: rows.length})));
 		body.appendChild(tiles(rows));
-		// Legend keys use the same colors as the marks (dark or light steps, by the background).
 		const c = palette(drawer);
 		for (const k of ['series', 'emphasis', 'context']) drawer.style.setProperty('--blp-viz-' + k, c[k]);
 		state.charts = [
@@ -670,7 +611,6 @@
 		requestAnimationFrame(() => state && state.charts.forEach(c => c.render()));
 	}
 
-	/** The drawer's title: the player's name (and avatar) as BeatLeader has it for this ID. */
 	function setTitle(drawer, name, avatar, playerId) {
 		const title = drawer.querySelector('.blp-stats-title');
 		title.textContent = t('site.profileStats');
@@ -684,8 +624,6 @@
 	async function load(drawer, body, playerId, fallbackName) {
 		body.textContent = t('common.loading');
 		try {
-			// Name and real ID from the API: the page's own heading may not be the player's name, and
-			// the URL may hold an alias.
 			const player = await fetchPlayer(playerId).catch(() => null);
 			if (!state || state.playerId !== playerId) return;
 			const id = player ? String(player.id) : playerId;
@@ -702,7 +640,6 @@
 
 	let resizeObserver = null;
 
-	/** Two diagonal arrows, pointing out (widen) or in (narrow). */
 	function sizeIcon(wide) {
 		const NS = 'http://www.w3.org/2000/svg';
 		const svg = document.createElementNS(NS, 'svg');
@@ -733,9 +670,9 @@
 	}
 
 	BLP.profileStats = {
-		/** `name` is only shown if the player's profile can't be loaded from the API. */
 		open(playerId, name) {
 			this.close();
+			BLP.siteTools.closePanel();
 			const body = h('div', {class: 'blp-drawer-body'});
 			const drawer = h(
 				'aside',
@@ -773,7 +710,6 @@
 				.getLocal(BLP.defaults.KEYS.siteUi, {})
 				.then(ui => setWide(drawer, !!(ui && ui.statsWide)))
 				.catch(() => {});
-			// Charts follow the drawer's width (window resize, wide mode).
 			let pending = 0;
 			resizeObserver = new ResizeObserver(() => {
 				window.cancelAnimationFrame(pending);
@@ -783,6 +719,7 @@
 			requestAnimationFrame(() => drawer.classList.add('blp-open'));
 			load(drawer, body, playerId, name);
 		},
+		isOpen: () => !!state,
 		close() {
 			if (resizeObserver) resizeObserver.disconnect();
 			resizeObserver = null;

@@ -1,11 +1,3 @@
-/*
- * BeatLeaderPlus – main content script (document_idle, all frames).
- *
- * Detects what kind of page we are on and starts the matching modules:
- *   - replay viewer  → modules/replay-bridge.js injects the page-world runtime (injected/*.js)
- *   - website pages  → modules/site-enhancements.js + modules/site-profile-stats.js
- * It also wires the global hotkeys and answers messages from the popup.
- */
 (function () {
 	'use strict';
 
@@ -13,9 +5,13 @@
 	if (!BLP || !BLP.page || BLP.contentStarted) return;
 	BLP.contentStarted = true;
 
+	function isNextViewerReplay() {
+		return !/^\/editor(\/|$)/i.test(location.pathname) && !new URLSearchParams(location.search).has('renderFrame');
+	}
+
 	function detectPageType() {
+		if (BLP.page.isNextViewer && !isNextViewerReplay()) return 'other';
 		if (BLP.page.isReplayHost) return 'replay';
-		// Any A-Frame scene driven by the BeatLeader replay components counts as a replay viewer.
 		if (document.querySelector('a-scene[replay-loader], a-scene[replay-player], a-scene[bind__replay-loader]')) return 'replay';
 		if (BLP.page.isSiteHost) return 'site';
 		return 'other';
@@ -32,7 +28,9 @@
 		const isReplay = type === 'replay';
 		BLP.log.debug('page type', type, location.href);
 
+		const siteTools = type === 'site' && BLP.site ? BLP.defaults.SITE_HOTKEY_ACTIONS : [];
 		BLP.hotkeys.init({
+			...Object.fromEntries(siteTools.map(id => [id, () => BLP.site.openTool(id)])),
 			openOptions: () => BLP.send('openOptions', {}).catch(err => BLP.log.warn(err)),
 			toggleTheme: async () => {
 				const s = await BLP.storage.loadSettings();
@@ -58,7 +56,10 @@
 		});
 
 		if (isReplay) BLP.replayBridge.start();
-		else if (type === 'site') BLP.site.start();
+		else if (type === 'site') {
+			BLP.site.start();
+			if (BLP.site.enabled()) BLP.siteNews.start().catch(err => BLP.log.warn('what is new', err));
+		}
 
 		BLP.onSettings(settings => {
 			if (isReplay) BLP.replayBridge.pushSettings(settings);
@@ -67,7 +68,7 @@
 
 		chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 			if (!msg || typeof msg.type !== 'string' || !msg.type.startsWith('blp:')) return false;
-			if (window !== window.top) return false; // the popup talks to the top frame only
+			if (window !== window.top) return false;
 			(async () => {
 				switch (msg.type) {
 					case 'blp:pageInfo':

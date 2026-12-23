@@ -1,27 +1,3 @@
-/*
- * BeatLeaderPlus – camera additions (PAGE world).
- *
- * Builds on the replayer's own cameras:
- *   default   the official free camera (#mainCamera: look-controls + wasd-controls, which already
- *             flies with W A S D and X / C). BLP adds a move-speed setting (wasd acceleration),
- *             Shift-to-sprint, pointer-lock look and a field-of-view setting.
- *   pov       the official first-person camera (toggled through camera-mover / .povswitch).
- *             BLP adds head smoothing, height / side offsets and a level horizon to it.
- *
- * and adds what it lacks:
- *   orbit     circles the player's head or the play-space center
- *   follow    smooth chase camera with lag, world or head-relative offset
- *   path      plays a recorded / keyframed camera path (synced to song time)
- *   presets   named camera setups with hotkeys, next to the official Save / Restore
- *
- * While orbit / follow / path drive the camera, the official look/wasd controls are paused; when
- * the official camera takes over again it continues from the final orientation.
- *
- * UI: a compact block under "Main camera" in the replayer's camera menu, plus a "BL+" camera tab.
- * The tab starts with the replayer's own first-person and orthographic camera settings, mirrored
- * (changing them here changes them in its FPV / Ortho tabs too), followed by BLP's additions.
- * URL parameters: blpCam=<preset id|name>, blpMode=<mode>, blpPath=<packed path>.
- */
 (function () {
 	'use strict';
 
@@ -30,11 +6,14 @@
 	const U = window.BLP.utils;
 	const t = (k, v) => R.t(k, v);
 	const DEG = Math.PI / 180;
-	const MODES = ['default', 'orbit', 'follow', 'pov'];
-	const DRIVEN = new Set(['orbit', 'follow', 'path', 'transition']);
+	const A = window.BLP.autoCamera;
+	const MODES = ['default', 'orbit', 'follow', 'pov', 'auto'];
+	const DRIVEN = new Set(['orbit', 'follow', 'path', 'transition', 'auto']);
 	const WASD_EASING_FALLBACK = 20;
+	const OFFICIAL_MOVE_SPEED = 3.25;
 
 	let ctx = null;
+	let rig = null;
 	let THREE = null;
 	let tmp = null;
 
@@ -47,47 +26,13 @@
 		orbit: {angle: 0},
 		follow: {yaw: null},
 		trans: null,
+		auto: {shots: null, shot: null, time: 0, snap: 0, head: null, facing: null},
 		path: {list: [], current: null, playing: false, playStart: 0, recording: false, lastSample: 0, saveTimer: null},
 		switchingPov: false,
 	};
 
-	/* ------------------------------------------------------------------ helpers */
-
 	const settings = () => R.settings.camera;
-	const mainEl = () => ctx && ctx.mainCamera;
-	const lookControls = () => {
-		const el = mainEl();
-		return el && el.components['look-controls'];
-	};
 	const refreshUi = () => R.ui && R.ui.refresh(true);
-
-	function setOfficialControls(enabled) {
-		const el = mainEl();
-		if (!el) return;
-		if (el.components['look-controls']) el.setAttribute('look-controls', 'enabled', enabled);
-		if (el.components['wasd-controls']) el.setAttribute('wasd-controls', 'enabled', enabled);
-	}
-
-	function readPose(out) {
-		const o = mainEl().object3D;
-		out.pos.copy(o.position);
-		out.quat.copy(o.quaternion);
-		return out;
-	}
-
-	function writePose(pos, quat) {
-		const o = mainEl().object3D;
-		o.position.copy(pos);
-		o.quaternion.copy(quat);
-	}
-
-	function syncLookControls() {
-		const lc = lookControls();
-		if (!lc || !lc.pitchObject || !lc.yawObject) return;
-		const e = tmp.e1.setFromQuaternion(mainEl().object3D.quaternion, 'YXZ');
-		lc.pitchObject.rotation.x = e.x;
-		lc.yawObject.rotation.y = e.y;
-	}
 
 	function lookQuat(from, to, out) {
 		tmp.m4.lookAt(from, to, tmp.up);
@@ -99,12 +44,12 @@
 	}
 
 	function currentPoseDeg() {
-		const o = mainEl().object3D;
-		const e = tmp.e1.setFromQuaternion(o.quaternion, 'YXZ');
+		const p = rig.read(tmp.pose);
+		const e = tmp.e1.setFromQuaternion(p.quat, 'YXZ');
 		return {
-			x: U.round(o.position.x, 3),
-			y: U.round(o.position.y, 3),
-			z: U.round(o.position.z, 3),
+			x: U.round(p.pos.x, 3),
+			y: U.round(p.pos.y, 3),
+			z: U.round(p.pos.z, 3),
 			pitch: U.round(e.x / DEG, 2),
 			yaw: U.round(e.y / DEG, 2),
 			roll: U.round(e.z / DEG, 2),
@@ -113,22 +58,14 @@
 
 	function targetPoint(kind, out) {
 		if (kind === 'center') return out.set(0, 1.2, 0);
-		const hs = ctx.headset;
-		if (hs && hs.object3D) return hs.object3D.getWorldPosition(out);
-		return out.set(0, 1.7, 0);
-	}
-
-	function headQuat(out) {
-		const hs = ctx.headset;
-		if (hs && hs.object3D) return hs.object3D.getWorldQuaternion(out);
-		return out.set(0, 0, 0, 1);
+		return rig.headPos(out) || out.set(0, 1.7, 0);
 	}
 
 	function applyPose(pos, quat, strength, dt) {
 		const k = U.smoothFactor(strength, dt);
 		cam.current.pos.lerp(pos, k);
 		cam.current.quat.slerp(quat, k);
-		writePose(cam.current.pos, cam.current.quat);
+		rig.write(cam.current.pos, cam.current.quat);
 	}
 
 	function currentFov() {
@@ -136,29 +73,15 @@
 	}
 
 	function applyFov(fov) {
-		const el = mainEl();
-		if (!el || !el.components.camera) return;
-		const v = fov || currentFov();
-		if (Math.abs((el.components.camera.data.fov || 0) - v) > 0.01) el.setAttribute('camera', 'fov', v);
+		if (rig.ready()) rig.setFov(fov || currentFov());
 	}
 
-	/* ------------------------------------------------------------------ official free camera tweaks */
-
-	/** Move speed, sprint and pointer-lock look for the replayer's own WASD camera. */
 	function applyFreeCamera() {
-		const el = mainEl();
-		if (!el || DRIVEN.has(cam.mode)) return;
+		if (!rig.ready() || DRIVEN.has(cam.mode)) return;
 		const s = settings().free;
-		const wasd = el.components['wasd-controls'];
-		if (wasd) {
-			const easing = Number(wasd.data.easing) || WASD_EASING_FALLBACK;
-			const speed = (R.active() ? Number(s.speed) || 3.25 : 3.25) * (R.active() && cam.sprinting ? Number(s.sprint) || 1 : 1);
-			const acceleration = U.round(speed * easing, 3); // terminal speed = acceleration / easing
-			if (Math.abs((wasd.data.acceleration || 0) - acceleration) > 1e-3) el.setAttribute('wasd-controls', 'acceleration', acceleration);
-		}
-		const lc = lookControls();
-		const lock = !!(R.active() && s.pointerLock);
-		if (lc && lc.data.pointerLockEnabled !== lock) el.setAttribute('look-controls', 'pointerLockEnabled', lock);
+		const on = R.active();
+		const speed = (on && Number(s.speed)) || OFFICIAL_MOVE_SPEED;
+		rig.setFreeCamera(speed * (on && cam.sprinting ? Number(s.sprint) || 1 : 1), !!(on && s.pointerLock));
 	}
 
 	function installSprint() {
@@ -176,36 +99,34 @@
 		});
 	}
 
-	/* ------------------------------------------------------------------ POV */
-
-	const isPov = () => {
-		const cm = ctx && ctx.cameraMover();
-		return !!(cm && cm.pov);
+	const mainEl = () => ctx && ctx.mainCamera;
+	const lookControls = () => {
+		const el = mainEl();
+		return el && el.components['look-controls'];
 	};
 
-	/** Keep our mode in step when the replayer's own FPV button or Shift+F switches cameras. */
-	function onPovChanged(e) {
-		if (cam.switchingPov) return; // our own enterPov / exitPov
-		const pov = !!(e.detail && e.detail.newPov);
-		if (pov && cam.mode !== 'pov') setMode('pov', {silent: true});
-		else if (!pov && cam.mode === 'pov') setMode('default', {silent: true});
-		else refreshUi();
+	function setOfficialControls(enabled) {
+		const el = mainEl();
+		if (!el) return;
+		if (el.components['look-controls']) el.setAttribute('look-controls', 'enabled', enabled);
+		if (el.components['wasd-controls']) el.setAttribute('wasd-controls', 'enabled', enabled);
 	}
 
-	// The replayer moves its first-person rig in replay-player.movementsTock(). Wrapping it lets BLP
-	// add offsets around the call, so the replayer's own easing always sees its own position.
-	//
-	// Replayers from before November 2026 call it as (frame, nextFrame, height, slerpValue, delta)
-	// and ease towards the head at a fixed 5 × delta: BLP's "head smoothing" scales that delta.
-	// Newer ones call (frame, height, delta) and have their own position and rotation smoothing
-	// settings (mirrored in Camera → BL+), so the delta is passed through untouched.
+	function syncLookControls() {
+		const lc = lookControls();
+		if (!lc || !lc.pitchObject || !lc.yawObject) return;
+		const e = tmp.e1.setFromQuaternion(mainEl().object3D.quaternion, 'YXZ');
+		lc.pitchObject.rotation.x = e.x;
+		lc.yawObject.rotation.y = e.y;
+	}
+
 	const LEGACY_TOCK_ARGS = 5;
 	const hasOfficialSmoothing = () => !!R.official.input('cameraPositionSmoothing') || R.official.get('cameraPositionSmoothing') !== undefined;
 
 	function smoothingDelta(delta, smoothing) {
 		const s = U.clamp(Number(smoothing), 0, 100);
-		if (!(s > 0)) return 200; // 5 × 0.2 s = 1: exactly on the head
-		return Math.min(200, delta * Math.pow(2, (50 - s) / 16.67)); // 50 % = the replayer's own
+		if (!(s > 0)) return 200;
+		return Math.min(200, delta * Math.pow(2, (50 - s) / 16.67));
 	}
 
 	function hookPovCamera() {
@@ -229,23 +150,77 @@
 			off.set(0, Number(f.height) || 0, 0);
 			const side = Number(f.side) || 0;
 			if (side) {
-				// The rig looks down its -Z axis; offset along its horizontal right-hand side.
 				const fwd = rig.getWorldDirection(tmp.v4).negate();
 				const right = tmp.v5.crossVectors(fwd, tmp.up);
 				if (right.lengthSq() > 1e-8) off.addScaledVector(right.normalize(), side);
 			}
 			rig.position.add(off);
-			if (f.levelHorizon) rig.rotation.z = Math.PI; // the replayer sets z = π − head roll
+			if (f.levelHorizon) rig.rotation.z = Math.PI;
 			return result;
 		};
 		rp.__blpPovHooked = true;
 	}
 
-	function enterPov() {
-		const cm = ctx.cameraMover();
-		if (!cm || cm.pov) return;
-		cam.switchingPov = true;
-		try {
+	const aframeRig = {
+		mirrorsOfficial: true,
+		ready: () => !!mainEl(),
+		isCanvas: el => !!el && el === ctx.scene.canvas,
+		continueDrag(e) {
+			const lc = lookControls();
+			const start = lc && (e.touches ? lc.onTouchStart : lc.onMouseDown);
+			if (start) start.call(lc, e);
+		},
+		read(out) {
+			const o = mainEl().object3D;
+			out.pos.copy(o.position);
+			out.quat.copy(o.quaternion);
+			return out;
+		},
+		write(pos, quat) {
+			const o = mainEl().object3D;
+			o.position.copy(pos);
+			o.quaternion.copy(quat);
+		},
+		hold: () => setOfficialControls(false),
+		release() {
+			syncLookControls();
+			setOfficialControls(true);
+		},
+		headPos(out) {
+			const hs = ctx.headset;
+			return hs && hs.object3D ? hs.object3D.getWorldPosition(out) : null;
+		},
+		headQuat(out) {
+			const hs = ctx.headset;
+			return hs && hs.object3D ? hs.object3D.getWorldQuaternion(out) : null;
+		},
+		getFov: () => (mainEl().components.camera && mainEl().components.camera.data.fov) || 0,
+		setFov(v) {
+			const el = mainEl();
+			if (el.components.camera && Math.abs((el.components.camera.data.fov || 0) - v) > 0.01) el.setAttribute('camera', 'fov', v);
+		},
+		setFreeCamera(speed, lock) {
+			const el = mainEl();
+			const wasd = el.components['wasd-controls'];
+			if (wasd) {
+				const easing = Number(wasd.data.easing) || WASD_EASING_FALLBACK;
+				const acceleration = U.round(speed * easing, 3);
+				if (Math.abs((wasd.data.acceleration || 0) - acceleration) > 1e-3) el.setAttribute('wasd-controls', 'acceleration', acceleration);
+			}
+			const lc = lookControls();
+			if (lc && lc.data.pointerLockEnabled !== lock) el.setAttribute('look-controls', 'pointerLockEnabled', lock);
+		},
+		isPov() {
+			const cm = ctx && ctx.cameraMover();
+			return !!(cm && cm.pov);
+		},
+		setPov(on) {
+			const cm = ctx.cameraMover();
+			if (!cm) return;
+			if (!on) {
+				if (cm.disablePovIfNeeded) cm.disablePovIfNeeded();
+				return;
+			}
 			const sw = document.querySelector('.povswitch');
 			if (sw) sw.click();
 			else if (cm.defaultCamera && cm.povCamera) {
@@ -254,26 +229,39 @@
 				cm.pov = true;
 				ctx.scene.emit('povchanged', {newPov: true}, false);
 			}
-		} finally {
-			cam.switchingPov = false;
-		}
+		},
+		watch({povChanged, takeOver}) {
+			ctx.scene.addEventListener('povchanged', e => povChanged(!!(e.detail && e.detail.newPov)));
+			['cameraToLeft', 'cameraToCenter', 'cameraToRight', 'cameraRestore'].forEach(id => {
+				const el = document.getElementById(id);
+				if (el) el.addEventListener('click', takeOver, true);
+			});
+			hookPovCamera();
+		},
+		maintain: () => hookPovCamera(),
+	};
+
+	function onPovChanged(pov) {
+		if (cam.switchingPov) return;
+		if (pov && cam.mode !== 'pov') setMode('pov', {silent: true});
+		else if (!pov && cam.mode === 'pov') setMode('default', {silent: true});
+		else refreshUi();
 	}
 
-	function exitPov() {
-		const cm = ctx.cameraMover();
-		if (!cm || !cm.pov || !cm.disablePovIfNeeded) return;
+	function switchPov(on) {
+		if (rig.isPov() === on) return;
 		cam.switchingPov = true;
 		try {
-			cm.disablePovIfNeeded();
+			rig.setPov(on);
 		} finally {
 			cam.switchingPov = false;
 		}
 	}
-
-	/* ------------------------------------------------------------------ modes */
+	const enterPov = () => switchPov(true);
+	const exitPov = () => switchPov(false);
 
 	function setMode(mode, opts = {}) {
-		if (!ctx || !mainEl()) return;
+		if (!ctx || !rig.ready()) return;
 		if (!MODES.includes(mode) && mode !== 'path' && mode !== 'transition') mode = 'default';
 		const prev = cam.mode;
 		if (!opts.keepPreset) cam.presetParams = {};
@@ -282,26 +270,26 @@
 
 		if (mode === 'pov') {
 			if (DRIVEN.has(prev)) {
-				syncLookControls();
-				setOfficialControls(true);
+				rig.release();
 			}
 			enterPov();
 		} else if (DRIVEN.has(mode)) {
 			exitPov();
-			if (!DRIVEN.has(prev)) readPose(cam.current);
+			if (!DRIVEN.has(prev)) rig.read(cam.current);
 			if (mode === 'orbit' && prev !== 'orbit') {
 				const o = Object.assign({}, settings().orbit, cam.presetParams.orbit || {});
 				cam.orbit.angle = (Number(o.startAngle) || 0) * DEG;
 			} else if (mode === 'follow') {
 				cam.follow.yaw = null;
+			} else if (mode === 'auto') {
+				cam.auto.snap = 1;
 			}
-			setOfficialControls(false);
+			rig.hold();
 			if (document.pointerLockElement) document.exitPointerLock();
 		} else {
 			exitPov();
 			if (DRIVEN.has(prev)) {
-				syncLookControls();
-				setOfficialControls(true);
+				rig.release();
 			}
 		}
 		cam.mode = mode;
@@ -317,7 +305,6 @@
 		setMode(MODES[(MODES.indexOf(cam.mode) + 1) % MODES.length]);
 	}
 
-	/** Smoothly move the official camera to a pose, then hand control back to it. */
 	function transitionTo(pose, fov) {
 		if (!pose) return setMode('default');
 		const to = {pos: new THREE.Vector3(pose.x || 0, pose.y || 1.7, pose.z || 0), quat: poseToQuat(pose, new THREE.Quaternion())};
@@ -325,18 +312,16 @@
 		const dur = strength > 0 ? 0.35 + strength * 0.9 : 0;
 		if (!dur) {
 			if (cam.mode !== 'default') setMode('default', {silent: true, keepFov: true});
-			writePose(to.pos, to.quat);
+			rig.write(to.pos, to.quat);
 			cam.current.pos.copy(to.pos);
 			cam.current.quat.copy(to.quat);
-			syncLookControls();
+			rig.release();
 			if (fov) applyFov(fov);
 			return;
 		}
 		setMode('transition', {silent: true, keepFov: true});
 		cam.trans = {fromPos: cam.current.pos.clone(), fromQuat: cam.current.quat.clone(), to, t: 0, dur};
 	}
-
-	/* ------------------------------------------------------------------ per-frame update */
 
 	function updateOrbit(dt) {
 		const o = Object.assign({}, settings().orbit, cam.presetParams.orbit || {});
@@ -351,7 +336,7 @@
 		const f = Object.assign({}, settings().follow, cam.presetParams.follow || {});
 		const offset = Object.assign({x: 0, y: 0.4, z: 2.4}, f.offset || {});
 		const target = targetPoint(f.target, tmp.v1);
-		const fwd = tmp.v2.set(0, 0, -1).applyQuaternion(headQuat(tmp.q2));
+		const fwd = tmp.v2.set(0, 0, -1).applyQuaternion(rig.headQuat(tmp.q2) || tmp.q2.set(0, 0, 0, 1));
 		fwd.y = 0;
 		let yaw = fwd.lengthSq() > 1e-6 ? Math.atan2(-fwd.x, -fwd.z) : 0;
 		if (f.relative !== 'headYaw') yaw = 0;
@@ -375,17 +360,108 @@
 		const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
 		cam.current.pos.copy(tr.fromPos).lerp(tr.to.pos, e);
 		cam.current.quat.copy(tr.fromQuat).slerp(tr.to.quat, e);
-		writePose(cam.current.pos, cam.current.quat);
+		rig.write(cam.current.pos, cam.current.quat);
 		if (u >= 1) {
 			cam.trans = null;
 			setMode('default', {silent: true, keepFov: true, keepPreset: true});
 		}
 	}
 
-	/* ------------------------------------------------------------------ camera paths */
+	const AUTO_STEADY = 0.8;
+	const AUTO_POV_STEADY = 0.08;
+	const AUTO_POV_AHEAD = 0.2;
 
-	// Keyframe layout (compact arrays keep stored and shared paths small):
-	//   [time, posX, posY, posZ, quatX, quatY, quatZ, quatW, fov]
+	function autoShots() {
+		const a = cam.auto;
+		const info = R.replayInfo;
+		if (!info || !(R.api.duration() > 0)) return [];
+		if (!a.shots) {
+			const s = settings().auto;
+			const notes = info.notes.filter(n => !['wall', 'bomb'].includes(R.api.noteKind(n))).map(n => ({time: n.time, hand: R.api.noteHand(n)}));
+			a.shots = A.plan(notes, {
+				duration: R.api.duration(),
+				length: U.clamp(Number(s.length) || 7, 3, 20),
+				shots: Object.keys(A.SHOTS).filter(name => s.shots[name]),
+				seed: info.key.slice(0, info.key.lastIndexOf('_')) + '#' + s.seed,
+			});
+		}
+		return a.shots;
+	}
+
+	function updateAuto(frame, dt) {
+		const a = cam.auto;
+		const shots = autoShots();
+		const shot = shots.find(s => frame.time < s.end) || shots[shots.length - 1];
+		if (!shot) return;
+		if (Math.abs(frame.time - a.time) > 1) a.snap = 4;
+		else if (shot !== a.shot) a.snap = Math.max(a.snap, 1);
+		a.shot = shot;
+		a.time = frame.time;
+
+		const steady = shot.shot === 'pov' ? AUTO_POV_STEADY : AUTO_STEADY;
+		const k = a.snap > 0 ? 1 : 1 - Math.exp(-dt / steady);
+		a.snap--;
+		const head = a.head.lerp(targetPoint('head', tmp.v1), k);
+		const pose = A.pose(shot, frame.time);
+		const pos = tmp.v2;
+		const look = tmp.v3;
+		if (pose) {
+			pos.set(pose.x, pose.y, pose.z).add(head);
+			look.set(...pose.look).add(head);
+		} else {
+			a.facing.lerp(tmp.v4.set(0, 0, -1).applyQuaternion(rig.headQuat(tmp.q2) || tmp.q2.set(0, 0, 0, 1)), k);
+			pos.copy(a.facing).multiplyScalar(AUTO_POV_AHEAD).add(head);
+			look.copy(pos).add(a.facing);
+		}
+		const fov = A.SHOTS[shot.shot].fov;
+		if (cam.fovOverride !== fov) {
+			cam.fovOverride = fov;
+			applyFov();
+		}
+		applyPose(pos, lookQuat(pos, look, tmp.q1), 0, dt);
+	}
+
+	const replanAuto = () => (cam.auto.shots = null);
+
+	function shuffleAuto() {
+		R.setPath('camera.auto.seed', (Number(settings().auto.seed) || 0) + 1);
+		if (cam.mode !== 'auto') setMode('auto');
+	}
+
+	const MOVE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyX', 'KeyC'];
+	const DRAG = 6;
+
+	function installAutoTakeOver() {
+		let dragged = null;
+		const takeOver = e => {
+			dragged = null;
+			setMode('default', {silent: true, keepFov: true});
+			R.api.notify(t('r.autoTakenOver'), 'fas fa-video');
+			if (e && rig.continueDrag) rig.continueDrag(e);
+		};
+		const press = (e, at) => (dragged = cam.mode === 'auto' && rig.isCanvas(e.target) ? {at, moved: 0} : null);
+		const move = (e, at) => {
+			if (!dragged || cam.mode !== 'auto') return;
+			dragged.moved += Math.hypot(at.x - dragged.at.x, at.y - dragged.at.y) || Math.hypot(e.movementX || 0, e.movementY || 0);
+			dragged.at = at;
+			if (dragged.moved > DRAG) takeOver(e);
+		};
+		const mouse = e => ({x: e.clientX, y: e.clientY});
+		const finger = e => ({x: e.touches[0].clientX, y: e.touches[0].clientY});
+		window.addEventListener('mousedown', e => e.button === 0 && press(e, mouse(e)), true);
+		window.addEventListener('mousemove', e => move(e, mouse(e)), true);
+		window.addEventListener('mouseup', () => (dragged = null), true);
+		window.addEventListener('touchstart', e => e.touches.length === 1 && press(e, finger(e)), {capture: true, passive: true});
+		window.addEventListener('touchmove', e => e.touches.length === 1 && move(e, finger(e)), {capture: true, passive: true});
+		window.addEventListener(
+			'keydown',
+			e => {
+				if (cam.mode !== 'auto' || !MOVE_KEYS.includes(e.code) || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || U.isTypingTarget(e.target)) return;
+				takeOver();
+			},
+			true
+		);
+	}
 
 	function newPath(name) {
 		return {
@@ -399,9 +475,9 @@
 	}
 
 	function captureKeyframe(time) {
-		const o = mainEl().object3D;
-		const fov = (mainEl().components.camera && mainEl().components.camera.data.fov) || currentFov();
-		return [U.round(time, 4), U.round(o.position.x, 4), U.round(o.position.y, 4), U.round(o.position.z, 4), U.round(o.quaternion.x, 5), U.round(o.quaternion.y, 5), U.round(o.quaternion.z, 5), U.round(o.quaternion.w, 5), U.round(fov, 2)];
+		const {pos, quat} = rig.read(tmp.pose);
+		const fov = rig.getFov() || currentFov();
+		return [U.round(time, 4), U.round(pos.x, 4), U.round(pos.y, 4), U.round(pos.z, 4), U.round(quat.x, 5), U.round(quat.y, 5), U.round(quat.z, 5), U.round(quat.w, 5), U.round(fov, 2)];
 	}
 
 	function pathDuration(path) {
@@ -480,8 +556,7 @@
 		const k = p.keyframes;
 		if (k.length) {
 			const last = k[k.length - 1][0];
-			if (p.timeBase !== 'real' && Math.abs(time - last) < 1e-4) return; // paused: nothing new
-			// The user seeked backwards: overwrite everything after the new time.
+			if (p.timeBase !== 'real' && Math.abs(time - last) < 1e-4) return;
 			if (time < last) while (k.length && k[k.length - 1][0] >= time) k.pop();
 		}
 		pr.lastSample = now;
@@ -571,7 +646,6 @@
 		} else playPath();
 	}
 
-	/** Compact, URL-friendly representation of a path. */
 	function compactPath(path, maxKeyframes = 1500) {
 		let k = path.keyframes;
 		if (k.length > maxKeyframes) {
@@ -649,8 +723,6 @@
 		savePath(cur).then(refreshUi);
 	}
 
-	/* ------------------------------------------------------------------ presets */
-
 	const presets = () => (R.settings && Array.isArray(R.settings.camera.presets) ? R.settings.camera.presets : []);
 
 	function findPreset(idOrName) {
@@ -664,7 +736,7 @@
 		stopPath();
 		switch (p.mode) {
 			case 'pov':
-			case 'fpvSmooth': // presets from older versions
+			case 'fpvSmooth':
 				setMode('pov', {silent: true});
 				break;
 			case 'orbit':
@@ -701,8 +773,6 @@
 		R.api.notify(t('r.presetDeleted'), 'fas fa-trash');
 	}
 
-	/* ------------------------------------------------------------------ URL params & startup */
-
 	async function applyStartup() {
 		const params = new URLSearchParams(location.search);
 		const s = settings();
@@ -738,8 +808,6 @@
 		refreshUi();
 	}
 
-	/* ------------------------------------------------------------------ camera menu UI */
-
 	function pathOptions() {
 		const pr = cam.path;
 		const options = pr.list.map(p => ({value: p.id, label: p.name + ' (' + p.keyframes.length + ')'}));
@@ -754,16 +822,22 @@
 		refreshUi();
 	}
 
-	/** Compact block under the official "Main camera" controls. */
 	function renderQuick(body) {
 		const ui = R.ui;
 		body.appendChild(
 			ui.row(
 				...['orbit', 'follow'].map(m => ui.button(t('cam.mode.' + m), () => setMode(cam.mode === m ? 'default' : m), {active: cam.mode === m})),
-				ui.button(t('cam.mode.pov'), () => setMode(isPov() ? 'default' : 'pov'), {active: isPov(), title: t('r.fpvToggleHint')})
+				ui.button(t('cam.mode.pov'), () => setMode(rig.isPov() ? 'default' : 'pov'), {active: rig.isPov(), title: t('r.fpvToggleHint')})
 			)
 		);
 		const presetOptions = [{value: '', label: t('r.presetSelect')}].concat(presets().map(p => ({value: p.id, label: p.name + (p.hotkey ? ' (' + U.formatHotkey(p.hotkey) + ')' : '')})));
+		const auto = cam.mode === 'auto';
+		body.appendChild(
+			ui.row(
+				ui.button(t('cam.mode.auto'), () => setMode(auto ? 'default' : 'auto'), {active: auto, icon: 'fas fa-film', title: t('r.autoHint')}),
+				ui.button('', shuffleAuto, {icon: 'fas fa-shuffle', title: t('r.autoShuffle')})
+			)
+		);
 		body.appendChild(
 			ui.row(
 				ui.select('', presetOptions, '', id => id && applyPreset(findPreset(id))),
@@ -780,22 +854,20 @@
 				)
 			);
 		}
-		body.appendChild(ui.hint(t('r.cameraMore')));
+		if (rig.mirrorsOfficial) body.appendChild(ui.hint(t('r.cameraMore')));
 	}
 
-	/** The replayer's own first-person settings (its FPV tab), then BLP's additions. */
 	function renderFpvSection(body) {
 		const ui = R.ui;
 		const f = settings().fpv;
 		const setF = (key, v) => R.setPath('camera.fpv.' + key, v);
-		body.appendChild(ui.toggle(t('r.fpvCamera'), isPov(), v => setMode(v ? 'pov' : 'default'), t('r.fpvToggleHint')));
+		body.appendChild(ui.toggle(t('r.fpvCamera'), rig.isPov(), v => setMode(v ? 'pov' : 'default'), t('r.fpvToggleHint')));
 		body.appendChild(ui.officialRange('fov', t('r.fpvFov'), {min: 30, max: 150, step: 1, unit: '°'}));
 		body.appendChild(ui.officialRange('cameraZPosition', t('r.fpvZ'), {min: -5, max: 5, step: 0.1, unit: 'm'}));
 		body.appendChild(ui.officialRange('cameraXRotation', t('r.fpvXRot'), {min: -100, max: 100, step: 1, unit: '°'}));
 		body.appendChild(ui.range(t('f.camera.fpv.height'), {min: -1, max: 1, step: 0.05, value: f.height, unit: 'm'}, v => setF('height', v)));
 		body.appendChild(ui.range(t('f.camera.fpv.side'), {min: -1, max: 1, step: 0.05, value: f.side, unit: 'm'}, v => setF('side', v)));
 		if (hasOfficialSmoothing()) {
-			// The replayer's own smoothing (as in the Camera2 mod): changing either side changes both.
 			body.appendChild(ui.officialRange('cameraPositionSmoothing', t('r.fpvPosSmoothing'), {min: 0.1, max: 50, step: 0.1}, t('r.fpvSmoothingHint')));
 			body.appendChild(ui.officialRange('cameraRotationSmoothing', t('r.fpvRotSmoothing'), {min: 0.1, max: 50, step: 0.1}, t('r.fpvSmoothingHint')));
 		} else {
@@ -808,7 +880,6 @@
 
 	const ORTHO_VIEWS = ['Top', 'Right', 'Back'];
 
-	/** The replayer's own orthographic views (its Ortho tab). */
 	function renderOrthoSection(body) {
 		const ui = R.ui;
 		for (const view of ORTHO_VIEWS) {
@@ -845,6 +916,15 @@
 		body.appendChild(ui.range(t('f.camera.orbit.speed'), {min: -90, max: 90, step: 1, value: s.orbit.speed, unit: '°/s'}, v => (clear(), R.setPath('camera.orbit.speed', v))));
 		body.appendChild(ui.range(t('f.camera.follow.lag'), {min: 0, max: 1, step: 0.05, value: s.follow.lag}, v => (clear(), R.setPath('camera.follow.lag', v))));
 		body.appendChild(ui.range(t('f.camera.follow.offset.z'), {min: -6, max: 8, step: 0.05, value: s.follow.offset.z, unit: 'm'}, v => (clear(), R.setPath('camera.follow.offset.z', v))));
+	}
+
+	function renderAutoSection(body) {
+		const ui = R.ui;
+		const s = settings().auto;
+		body.appendChild(ui.toggle(t('cam.mode.auto'), cam.mode === 'auto', v => setMode(v ? 'auto' : 'default'), t('r.autoHint')));
+		body.appendChild(ui.range(t('f.camera.auto.length'), {min: 3, max: 20, step: 1, value: s.length, unit: 's'}, v => R.setPath('camera.auto.length', v), t('d.camera.auto.length')));
+		for (const name of Object.keys(A.SHOTS)) body.appendChild(ui.toggle(t('cam.shot.' + name), s.shots[name], v => R.setPath('camera.auto.shots.' + name, v)));
+		body.appendChild(ui.row(ui.button(t('r.autoShuffle'), shuffleAuto, {icon: 'fas fa-shuffle'})));
 	}
 
 	function renderPresetsSection(body) {
@@ -887,8 +967,6 @@
 		);
 	}
 
-	/* ------------------------------------------------------------------ module */
-
 	R.cameraStatus = () => ({
 		mode: cam.mode,
 		modes: MODES,
@@ -904,6 +982,7 @@
 		stopPath,
 		startRecording,
 		addKeyframe,
+		autoShots,
 		get mode() {
 			return cam.mode;
 		},
@@ -914,6 +993,7 @@
 		init(c) {
 			ctx = c;
 			THREE = c.THREE;
+			rig = R.cameraRig || aframeRig;
 			tmp = {
 				v1: new THREE.Vector3(),
 				v2: new THREE.Vector3(),
@@ -928,20 +1008,19 @@
 				e2: new THREE.Euler(0, 0, 0, 'YXZ'),
 				m4: new THREE.Matrix4(),
 				up: new THREE.Vector3(0, 1, 0),
+				pose: {pos: new THREE.Vector3(), quat: new THREE.Quaternion()},
 			};
 			cam.current = {pos: new THREE.Vector3(), quat: new THREE.Quaternion()};
-			if (mainEl()) readPose(cam.current);
+			cam.auto.head = new THREE.Vector3();
+			cam.auto.facing = new THREE.Vector3(0, 0, -1);
+			if (rig.ready()) rig.read(cam.current);
 			installSprint();
-			// The official Left / Center / Right buttons hand control back to the official camera.
-			['cameraToLeft', 'cameraToCenter', 'cameraToRight', 'cameraRestore'].forEach(id => {
-				const el = document.getElementById(id);
-				if (el) el.addEventListener('click', () => DRIVEN.has(cam.mode) && setMode('default', {silent: true}), true);
+			installAutoTakeOver();
+			rig.watch({
+				povChanged: onPovChanged,
+				takeOver: () => DRIVEN.has(cam.mode) && setMode('default', {silent: true}),
 			});
-
-			c.scene.addEventListener('povchanged', onPovChanged);
-			// Mirrored official settings: re-render when they change in the replayer's own menus.
-			R.official.onChange(U.debounce(refreshUi, 100));
-			hookPovCamera();
+			if (rig.mirrorsOfficial) R.official.onChange(U.debounce(refreshUi, 100));
 
 			R.addHotkey('cycleCamera', cycleMode);
 			R.addHotkey('pathPlay', togglePath);
@@ -953,8 +1032,11 @@
 			R.onCommand('applyPreset', ({id}) => applyPreset(findPreset(id)));
 
 			R.ui.addCameraSection({id: 'quick', placement: 'quick', order: 0, render: renderQuick});
-			R.ui.addCameraSection({id: 'fpv', order: 1, title: () => t('r.fpvSection'), render: renderFpvSection});
-			R.ui.addCameraSection({id: 'ortho', order: 2, title: () => t('r.orthoSection'), render: renderOrthoSection});
+			if (rig.mirrorsOfficial) {
+				R.ui.addCameraSection({id: 'fpv', order: 1, title: () => t('r.fpvSection'), render: renderFpvSection});
+				R.ui.addCameraSection({id: 'ortho', order: 2, title: () => t('r.orthoSection'), render: renderOrthoSection});
+			}
+			R.ui.addCameraSection({id: 'auto', order: 5, title: () => t('cam.mode.auto'), render: renderAutoSection});
 			R.ui.addCameraSection({id: 'free', order: 10, title: () => t('h.cameraFree'), render: renderFreeSection});
 			R.ui.addCameraSection({id: 'modes', order: 20, title: () => t('cam.mode.orbit') + ' / ' + t('cam.mode.follow'), render: renderModesSection});
 			R.ui.addCameraSection({id: 'presets', order: 30, title: () => t('r.presets'), render: renderPresetsSection});
@@ -965,8 +1047,11 @@
 			await loadPaths();
 			await applyStartup();
 		},
+		onReplay: replanAuto,
+		onReplayUnload: replanAuto,
 		onSettings() {
 			if (!ctx) return;
+			replanAuto();
 			if (!R.active()) {
 				if (cam.mode !== 'default') setMode('default', {silent: true, noRemember: true});
 				applyFov(80);
@@ -977,17 +1062,18 @@
 			applyFreeCamera();
 		},
 		tick(frame) {
-			if (!mainEl()) return;
+			if (!rig.ready()) return;
 			const dt = frame.dt;
 			if (cam.mode === 'orbit') updateOrbit(dt);
 			else if (cam.mode === 'follow') updateFollow(dt);
 			else if (cam.mode === 'path') updatePath(frame, dt);
 			else if (cam.mode === 'transition') updateTransition(dt);
+			else if (cam.mode === 'auto') updateAuto(frame, dt);
 			if (cam.path.recording) recordSample(frame);
 		},
 		maintain() {
 			if (cam.mode !== 'path') applyFov();
-			hookPovCamera();
+			if (rig.maintain) rig.maintain();
 		},
 	});
 })();

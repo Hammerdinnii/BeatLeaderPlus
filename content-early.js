@@ -1,21 +1,8 @@
-/*
- * BeatLeaderPlus – early content script (document_start, all frames).
- *
- * Loads the effective settings for this host as early as possible, applies the website theme
- * before first paint and exposes a small shared state object that the document_idle scripts
- * (content.js and modules/*) build on:
- *
- *   BLP.page        {host, isReplayHost, isSiteHost}
- *   BLP.ready       Promise<settings> resolved once settings are loaded
- *   BLP.state       {settings}
- *   BLP.onSettings  (fn) => subscribe to live settings changes (from options/popup/other tabs)
- *   BLP.log         logger honouring the "debug logging" setting
- */
 (function () {
 	'use strict';
 
 	const BLP = globalThis.BLP;
-	if (!BLP || BLP.page) return; // already initialised in this frame
+	if (!BLP || BLP.page) return;
 
 	const {utils: U, storage, i18n, theme} = BLP;
 	const host = location.hostname;
@@ -23,6 +10,7 @@
 	BLP.page = {
 		host,
 		isReplayHost: U.REPLAY_HOST_RE.test(host),
+		isNextViewer: U.NEXT_VIEWER_HOST_RE.test(host),
 		isSiteHost: U.SITE_HOST_RE.test(host),
 	};
 	BLP.state = {settings: null};
@@ -70,7 +58,6 @@
 		}
 	});
 
-	/** Promise wrapper around chrome.runtime.sendMessage that unwraps {ok, data, error}. */
 	BLP.send = function (type, payload) {
 		return new Promise((resolve, reject) => {
 			try {
@@ -82,7 +69,7 @@
 					resolve(res.data);
 				});
 			} catch (e) {
-				reject(e); // extension context invalidated (extension reloaded)
+				reject(e);
 			}
 		});
 	};

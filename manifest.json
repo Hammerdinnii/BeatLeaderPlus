@@ -3,7 +3,7 @@
   "name": "__MSG_extName__",
   "short_name": "BeatLeaderPlus",
   "description": "__MSG_extDescription__",
-  "version": "1.1.1",
+  "version": "2.0",
   "default_locale": "en",
   "minimum_chrome_version": "111",
   "icons": {
@@ -100,8 +100,27 @@
       ],
       "js": [
         "modules/hotkeys.js",
+        "lib/pp.js",
+        "lib/live-rank.js",
+        "lib/ranked.js",
+        "lib/calendar.js",
+        "lib/zip.js",
+        "lib/spreadsheet.js",
+        "lib/changelog.js",
         "modules/site-enhancements.js",
         "modules/site-profile-stats.js",
+        "modules/site-tools.js",
+        "modules/site-card.js",
+        "modules/site-pp-calc.js",
+        "modules/site-my-place.js",
+        "modules/site-next-maps.js",
+        "modules/site-goals.js",
+        "modules/site-activity.js",
+        "modules/site-recap.js",
+        "modules/site-recent.js",
+        "modules/site-export.js",
+        "modules/site-score-card.js",
+        "modules/site-news.js",
         "modules/replay-bridge.js",
         "content.js"
       ],
@@ -114,9 +133,15 @@
       "resources": [
         "lib/i18n.js",
         "lib/utils.js",
+        "lib/pp.js",
+        "lib/cut-stats.js",
+        "lib/live-rank.js",
+        "lib/auto-camera.js",
+        "lib/saber-trail.js",
         "lib/unity-saber.js",
         "injected/*.js",
-        "injected-replay.js"
+        "injected-replay.js",
+        "images/changelog/*.webp"
       ],
       "matches": [
         "*://beatleader.com/*",
