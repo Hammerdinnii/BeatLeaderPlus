@@ -1,22 +1,3 @@
-/*
- * BeatLeaderPlus – integration with the replayer's own interface (PAGE world).
- *
- * BeatLeaderPlus does not add a UI of its own to the replay viewer. Instead it extends the
- * replayer's existing menus, using the replayer's own markup and CSS classes so additions look
- * native:
- *
- *   Settings menu (#settingsContainer)    + a "BL+" tab (button/pane pair driven by the page's
- *                                           own changeTab(index) function)
- *   Camera menu (#cameraSettingsContainer) + a compact BeatLeaderPlus block under "Main camera"
- *                                           + a "BL+" camera tab for the detailed options
- *   Right-click menu (#ctxMenu)            + extra menu items next to "Copy URL …"
- *
- * Modules contribute content with addSettingsSection / addCameraSection / addMenuItem.
- *
- *   BLPR.ui.toggle / range / color / select / button / input   controls in the replayer's style
- *   BLPR.ui.openSettings(sectionId)                            open Settings → BL+ (hotkey, popup)
- *   BLPR.ui.refresh()                                          re-render after state changes
- */
 (function () {
 	'use strict';
 
@@ -27,8 +8,6 @@
 	const t = (k, v) => R.t(k, v);
 
 	const ui = (R.ui = {h});
-
-	/* ------------------------------------------------------------------ toast (errors only) */
 
 	ui.toast = function (text, kind = 'info') {
 		let box = document.getElementById('blp-r-toasts');
@@ -42,9 +21,6 @@
 		setTimeout(() => el.remove(), 3100);
 	};
 
-	/* ------------------------------------------------------------------ controls (replayer style) */
-
-	// The replayer's keyboard shortcuts don't ignore text fields, so keep typing inside our inputs.
 	const isolateKeys = el => {
 		['keydown', 'keyup', 'keypress'].forEach(ev => el.addEventListener(ev, e => e.stopPropagation()));
 		return el;
@@ -98,7 +74,6 @@
 		return h('div', {class: 'toggleButton blp-r-select', title: title || ''}, h('label', null, text ? h('div', {class: 'toggleButtonContainer'}, label(text + ':')) : null, sel));
 	};
 
-	/** opts.icon: Font Awesome classes (the replayer loads FA 6) shown before the text. */
 	ui.button = function (text, onClick, opts = {}) {
 		return h(
 			'button',
@@ -118,9 +93,6 @@
 		);
 	};
 
-	/* Controls for the replayer's own settings (BLPR.official): they change the same setting as its
-	   own menu, so either one can be used and both always show the same value. */
-
 	ui.officialToggle = (key, text, title) => ui.toggle(text, !!R.official.get(key), v => R.official.set(key, v), title);
 
 	ui.officialRange = function (key, text, opts = {}, title) {
@@ -138,7 +110,6 @@
 			v => R.official.set(key, v),
 			title
 		);
-		// e.g. "X rotation offset" is unused while "Force look upright" is on.
 		if (input && input.disabled) el.querySelector('input').disabled = true;
 		return el;
 	};
@@ -155,9 +126,6 @@
 		);
 	};
 
-	/* ------------------------------------------------------------------ tab helpers */
-
-	/** Activate `button` among the menu's tab buttons, using the page's own tab function if present. */
 	function selectTab(buttonClass, paneClass, button, pageFnName) {
 		const buttons = Array.from(document.getElementsByClassName(buttonClass));
 		const index = buttons.indexOf(button);
@@ -173,12 +141,6 @@
 		});
 	}
 
-	/**
-	 * The replayer hides its control bar (and the menus in it) while a replay plays and the mouse is
-	 * idle. Menus opened from a hotkey or the popup report user activity the way its own
-	 * user-gesture component does, so they are visible; its normal idle timer takes over again on
-	 * the next mouse movement.
-	 */
 	function revealControls() {
 		if (document.body.classList.contains('showControls')) return;
 		const scene = R.ctx && R.ctx.scene;
@@ -186,8 +148,6 @@
 		if (gesture && typeof gesture.changeUserActive === 'function') gesture.changeUserActive(true);
 		else if (scene) scene.emit('useractive', {isActive: true}, false);
 	}
-
-	/* ------------------------------------------------------------------ Settings → BL+ tab */
 
 	const settingsSections = [];
 	const settingsTab = {button: null, pane: null};
@@ -249,7 +209,6 @@
 		pane.scrollTop = scroll;
 	}
 
-	/** Open Settings → BL+ (optionally scrolled to a section). */
 	ui.openSettings = function (sectionId) {
 		if (!installSettingsTab()) return false;
 		revealControls();
@@ -270,12 +229,9 @@
 		else ui.openSettings();
 	};
 
-	/* ------------------------------------------------------------------ Camera menu */
-
 	const cameraSections = [];
 	const cameraUi = {quick: null, button: null, pane: null};
 
-	/** placement: 'quick' (under the official "Main camera" controls) or 'tab' (BL+ camera tab). */
 	ui.addCameraSection = function (section) {
 		if (cameraSections.some(s => s.id === section.id)) return;
 		cameraSections.push(section);
@@ -347,11 +303,8 @@
 		return true;
 	};
 
-	/* ------------------------------------------------------------------ right-click menu */
-
 	const menuItems = [];
 
-	/** item: {id, icon ('fas fa-…'), label() → string, onClick(), order} */
 	ui.addMenuItem = function (item) {
 		if (menuItems.some(m => m.id === item.id)) return;
 		menuItems.push(item);
@@ -382,10 +335,6 @@
 		return true;
 	}
 
-	/* ------------------------------------------------------------------ refresh */
-
-	// Re-renders wait while the user drags a slider in one of our blocks or types in a text field,
-	// and run once that interaction ends.
 	const pressed = new Set();
 	let refreshTimer = 0;
 	let refreshForced = false;
@@ -412,11 +361,6 @@
 	window.addEventListener('pointerup', release, true);
 	window.addEventListener('pointercancel', release, true);
 
-	/**
-	 * Re-render BL+ menus. Always deferred to a new task: re-rendering inside a click handler would
-	 * detach the clicked element, and the replayer's document click handler would then see a click
-	 * "outside" its menu and close it. `force` re-renders even while a text field has focus.
-	 */
 	ui.refresh = function (force) {
 		refreshForced = refreshForced || !!force;
 		if (refreshTimer) return;
@@ -434,8 +378,6 @@
 	};
 	const refreshSoon = U.debounce(() => ui.refresh(false), 250);
 	R.on('settings', () => R.ctx && refreshSoon());
-
-	/* ------------------------------------------------------------------ hiding replayer elements */
 
 	const OFFICIAL_SELECTORS = {
 		songInfo: ['#songInfoOverlay', '#songLink'],
@@ -466,7 +408,6 @@
 		ui.applyOfficialVisibility();
 		const scene = R.ctx.scene;
 		scene.addEventListener('contextmenuopen', installMenuItems);
-		// The replayer's menus are static, but re-attach if anything replaced them.
 		setInterval(() => {
 			installSettingsTab();
 			installCameraUi();

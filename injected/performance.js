@@ -1,17 +1,3 @@
-/*
- * BeatLeaderPlus – FPS limiter (PAGE world).
- *
- * The replayer's A-Frame build draws from scene.render(), which re-schedules itself every frame
- * with mainRenderer.requestAnimationFrame(this.render). Replacing scene.render with a wrapper
- * puts every frame through it: frames that come sooner than the chosen limit are skipped (only
- * the next one is scheduled), the rest run the replayer's own render.
- *
- * Only drawing is limited. The replayer's separate `calculate` loop keeps updating the game at
- * the display's rate, so hitsounds, slow motion and our own note events keep their timing.
- *
- * The replayer's FPS counter counts display frames, not drawn ones, so Settings → BL+ →
- * Performance shows how many frames are actually drawn.
- */
 (function () {
 	'use strict';
 
@@ -22,7 +8,6 @@
 	const LIMITS = [0, 30, 45, 60, 72, 90, 120, 144, 165, 240];
 
 	let ctx = null;
-	// renders/skipped count every frame since load; fps is what was drawn in the last second.
 	const perf = (R.performance = {renders: 0, skipped: 0, fps: 0, limit: 0});
 	const drawn = [];
 
@@ -34,22 +19,19 @@
 	function wrapRender() {
 		const scene = ctx.scene;
 		if (scene.__blpRenderWrapped || typeof scene.render !== 'function' || !scene.mainRenderer) return;
-		const render = scene.render; // bound to the scene by A-Frame
+		const render = scene.render;
 		let next = 0;
 		const limited = function (time) {
 			const now = typeof time === 'number' ? time : performance.now();
 			const limit = (perf.limit = activeLimit());
 			const xr = scene.renderer && scene.renderer.xr;
 			if (limit && !(xr && xr.isPresenting)) {
-				// 1 ms of slack for requestAnimationFrame jitter, so a limit at the display rate
-				// never drops frames.
 				if (now + 1 < next) {
 					perf.skipped++;
 					scene.mainRenderer.requestAnimationFrame(limited);
 					return;
 				}
 				const interval = 1000 / limit;
-				// Aim at an even spacing; after a stall (hidden tab) start over instead of catching up.
 				next = Math.max(next + interval, now + interval / 2);
 			}
 			perf.renders++;
@@ -61,8 +43,6 @@
 		scene.render = limited;
 		scene.__blpRenderWrapped = true;
 	}
-
-	/* ------------------------------------------------------------------ Settings → BL+ section */
 
 	function renderSection(body) {
 		const ui = R.ui;
@@ -86,7 +66,7 @@
 			}, 500);
 		},
 		maintain() {
-			wrapRender(); // in case the scene's renderer was not ready at init
+			wrapRender();
 		},
 	});
 })();

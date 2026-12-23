@@ -1,17 +1,11 @@
-// Test data for running the real BeatLeader web replayer offline: a replay (.bsor) generated for
-// the test map that ships with the replayer's repository (assets/test.zip), plus the API answers
-// the replayer asks for. The replayer itself is used unmodified; see tests/README.md.
 const fs = require('fs');
 const path = require('path');
 
 const PLAYER_ID = '76561198000000001';
 const SCORE_ID = 1001;
 const DIFFICULTY = 'Expert';
-const DIFFICULTY_VALUE = 7; // Easy 1, Normal 3, Hard 5, Expert 7, ExpertPlus 9
+const DIFFICULTY_VALUE = 7;
 
-/* ------------------------------------------------------------------ BSOR writer */
-
-// Field order and types follow the replayer's own decoder (src/open-replay-decoder.js).
 class Writer {
 	constructor() {
 		this.chunks = [];
@@ -54,7 +48,6 @@ class Writer {
 const quatY = a => ({x: 0, y: Math.sin(a / 2), z: 0, w: Math.cos(a / 2)});
 const quatX = a => ({x: Math.sin(a / 2), y: 0, z: 0, w: Math.cos(a / 2)});
 
-/** Map notes with the song time and note ID the replayer computes for a v2 map without BPM changes. */
 function mapNotes(map, bpm) {
 	return map._notes
 		.filter(n => n._type === 0 || n._type === 1)
@@ -76,13 +69,13 @@ function buildReplay(info, map, hash) {
 	w.i32(0x442d3d69);
 	w.u8(1);
 
-	w.u8(0); // info
+	w.u8(0);
 	w.str('0.9.0');
 	w.str('1.29.1');
 	w.str('1700000000');
 	w.str(PLAYER_ID);
 	w.str('Test Player');
-	w.str('steam'); // the decoder finds the end of the name by this field's length (5, 6 or 8)
+	w.str('steam');
 	w.str('Oculus');
 	w.str('Rift S');
 	w.str('Touch');
@@ -94,14 +87,14 @@ function buildReplay(info, map, hash) {
 	w.str('Standard');
 	w.str(info._environmentName);
 	w.str('');
-	w.f32(0); // jump distance: map default
+	w.f32(0);
 	w.bool(false);
 	w.f32(1.75);
 	w.f32(0);
 	w.f32(0);
 	w.f32(0);
 
-	w.u8(1); // frames: 90 fps, sabers swinging up and down
+	w.u8(1);
 	const frames = Math.floor(duration * 90);
 	w.i32(frames);
 	for (let i = 1; i <= frames; i++) {
@@ -117,7 +110,7 @@ function buildReplay(info, map, hash) {
 		w.quat(quatX(-0.6 - swing * 0.7));
 	}
 
-	w.u8(2); // notes: mostly good cuts, with some misses, bad cuts and low-accuracy cuts
+	w.u8(2);
 	w.i32(notes.length);
 	const missTimes = [];
 	notes.forEach((n, i) => {
@@ -128,7 +121,7 @@ function buildReplay(info, map, hash) {
 		w.f32(n.time);
 		w.i32(kind === 'good' ? 0 : kind === 'bad' ? 1 : 2);
 		if (kind === 'miss') return;
-		const low = i % 9 === 4; // cut score well under 100
+		const low = i % 9 === 4;
 		w.bool(true);
 		w.bool(true);
 		w.bool(kind === 'good');
@@ -147,15 +140,12 @@ function buildReplay(info, map, hash) {
 	});
 
 	for (const type of [3, 4, 5]) {
-		w.u8(type); // walls, heights, pauses
+		w.u8(type);
 		w.i32(0);
 	}
 	return {buffer: w.buffer(), missTimes, firstNote: notes[0].time, duration};
 }
 
-/* ------------------------------------------------------------------ saber model (.glb) */
-
-/** A small glTF 2.0 binary saber: a dark grip at the origin and a pink blade along +Y. */
 function buildSaberGlb() {
 	const boxes = [
 		{min: [-0.025, 0, -0.025], max: [0.025, 0.22, 0.025], color: [0.15, 0.15, 0.18, 1]},
@@ -190,7 +180,7 @@ function buildSaberGlb() {
 	let jsonBuf = Buffer.from(JSON.stringify(json));
 	jsonBuf = Buffer.concat([jsonBuf, Buffer.alloc((4 - (jsonBuf.length % 4)) % 4, 0x20)]);
 	const header = Buffer.alloc(12);
-	header.writeUInt32LE(0x46546c67, 0); // "glTF"
+	header.writeUInt32LE(0x46546c67, 0);
 	header.writeUInt32LE(2, 4);
 	header.writeUInt32LE(12 + 8 + jsonBuf.length + 8 + bin.length, 8);
 	const chunk = (type, data) => {
@@ -202,12 +192,6 @@ function buildSaberGlb() {
 	return Buffer.concat([header, chunk(0x4e4f534a, jsonBuf), chunk(0x004e4942, bin)]);
 }
 
-/* ------------------------------------------------------------------ fixture set */
-
-/**
- * Reads the test map from a replayer checkout and returns everything the tests serve:
- * the replay, the map zip, and the BeatLeader / BeatSaver API answers.
- */
 async function load(replayerDir) {
 	const JSZip = require(path.join(replayerDir, 'node_modules', 'jszip'));
 	const source = await JSZip.loadAsync(fs.readFileSync(path.join(replayerDir, 'assets', 'test.zip')));
@@ -215,8 +199,6 @@ async function load(replayerDir) {
 	const map = JSON.parse(await source.file(DIFFICULTY + '.dat').async('string'));
 	const hash = 'B1E0C1A2D3E4F5A6B7C8D9E0F1A2B3C4D5E6F7A8';
 
-	// The test map declares its audio as "<song>.egg" while the file is named ".ogg"; repackage
-	// it under the declared name so the replayer finds it.
 	const zip = new JSZip();
 	for (const name of Object.keys(source.files)) {
 		const entry = source.files[name];

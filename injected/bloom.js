@@ -1,19 +1,3 @@
-/*
- * BeatLeaderPlus – bloom on custom saber models (PAGE world).
- *
- * Like the game, only the glowing parts bloom: visuals.js gives each glowing part of a custom
- * model a copy on R.saberGlow.layer, which no camera of the replayer draws. Right after the
- * replayer draws its main view (scene.mainRenderer.render with the scene camera), this module:
- *
- *   1. draws only those copies, with the same camera, into an off-screen target
- *   2. blurs it with the UnrealBloomPass that ships in the replayer's A-Frame build (three r95)
- *   3. adds the blur over the frame, in the viewport the main view was just drawn in
- *
- * It runs inside the replayer's draw, so the result is in the frame before its tock: clip
- * recording picks it up. Screenshots call apply() themselves (export.js). The ortho views draw
- * after the main view and get no bloom. The glow copies are drawn without the rest of the
- * scene, so a note in front of a blade doesn't hide its bloom.
- */
 (function () {
 	'use strict';
 
@@ -22,7 +6,7 @@
 
 	let ctx = null;
 	let THREE = null;
-	let gfx = null; // created on first use
+	let gfx = null;
 	let broken = false;
 	const stats = (R.saberBloomStats = {frames: 0});
 
@@ -64,7 +48,6 @@
 		return gfx;
 	}
 
-	/** Adds bloom over what `camera` just drew. Leaves the renderer as it found it. */
 	function apply(camera) {
 		if (!enabled() || !camera) return false;
 		const renderer = ctx.renderer;
@@ -76,29 +59,23 @@
 		const clearAlpha = renderer.getClearAlpha();
 		const mask = camera.layers.mask;
 		const background = scene.background;
-		// The replayer turns off color auto-clear (A-Frame's MainRenderer), which would make
-		// "clear and draw" keep last frame's glow and bloom: it piles up to solid white.
 		const autoClearColor = renderer.autoClearColor;
 		try {
 			renderer.autoClearColor = true;
-			// 1. Only the glow copies, on black.
 			renderer.setClearColor(0x000000, 0);
 			scene.background = null;
 			camera.layers.set(R.saberGlow.layer);
 			renderer.render(scene, camera, g.target, true);
-			// 2. Blur. The pass leaves its result in renderTargetsHorizontal[0].
 			g.pass.strength = 1.5 * (Number(s.strength) || 0) / 100;
 			g.pass.radius = Math.min(1, Math.max(0, (Number(s.size) || 0) / 100));
 			g.pass.threshold = Math.min(1, Math.max(0, (Number(s.threshold) || 0) / 100));
 			g.pass.render(renderer, null, g.target, 0, false);
-			// 3. Add it over the frame (the screen viewport is still the main view's).
 			g.material.uniforms.tDiffuse.value = g.pass.renderTargetsHorizontal[0].texture;
 			g.material.uniforms.opacity.value = 1;
 			renderer.render(g.scene, g.camera, undefined, false);
 			stats.frames++;
 			return true;
 		} catch (e) {
-			// A renderer this doesn't work with: switch bloom off rather than break the replayer's frame.
 			broken = true;
 			R.log.warn('saber bloom disabled', e);
 			return false;
@@ -122,7 +99,6 @@
 		const render = main.render;
 		main.render = function (object, camera, renderTarget, forceClear, cameraData) {
 			const out = render.apply(this, arguments);
-			// The main view only: not the ortho views, which reuse this call with their cameras.
 			if (!renderTarget && camera === scene.camera) apply(camera);
 			return out;
 		};
@@ -139,7 +115,7 @@
 			hookMainRender();
 		},
 		maintain() {
-			hookMainRender(); // in case the renderer was not ready at init
+			hookMainRender();
 		},
 	});
 })();

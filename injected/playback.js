@@ -1,20 +1,3 @@
-/*
- * BeatLeaderPlus – playback additions (PAGE world).
- *
- * The replayer already has speed controls (slider, +/- keys, wheel), beat stepping (, .),
- * "Change speed around mistakes", loop-on-finish and timeline markers. This module adds what it
- * doesn't have and extends what it does:
- *
- *   - frame-by-frame stepping (next recorded replay frame, or a fixed step)
- *   - reverse playback (paused, scrubbing backwards at a configurable rate)
- *   - A-B section loop with optional pre-roll
- *   - bookmarks with notes, stored per replay and drawn on the replayer's timeline
- *   - low-accuracy cuts as an extra trigger for the replayer's own slow motion (its
- *     computeMissWindows() is wrapped; its speed and offsets are used)
- *   - remembered speed / jump distance across sessions
- *
- * Controls live in Settings → BL+ ("Playback" and "Timeline" sections).
- */
 (function () {
 	'use strict';
 
@@ -27,6 +10,7 @@
 	const pb = {
 		reverse: {active: false, timer: null},
 		loop: {a: null, b: null},
+		mistakes: {notes: null, kinds: '', stops: [], current: -1},
 		bookmarks: {key: null, title: '', scoreId: null, items: []},
 		lastKnownSpeed: null,
 		restoredFor: null,
@@ -37,8 +21,6 @@
 	const cfg = () => R.settings.playback;
 	const fmt = sec => U.formatTime(sec, true);
 	const refreshUi = () => R.ui && R.ui.refresh(true);
-
-	/* ------------------------------------------------------------------ frame stepping */
 
 	function frameStep(dir) {
 		stopReverse();
@@ -65,8 +47,6 @@
 		}
 		R.api.seek(target);
 	}
-
-	/* ------------------------------------------------------------------ reverse */
 
 	function startReverse() {
 		if (pb.reverse.active) return;
@@ -100,8 +80,6 @@
 
 	const toggleReverse = () => (pb.reverse.active ? stopReverse(true) : startReverse());
 
-	/* ------------------------------------------------------------------ loop */
-
 	function setLoopA(time = R.api.time()) {
 		pb.loop.a = time;
 		if (pb.loop.b !== null && pb.loop.b <= time) pb.loop.b = null;
@@ -124,6 +102,15 @@
 		loopChanged();
 	}
 
+	function setLoop(a, b) {
+		if (a === null) return clearLoop();
+		pb.loop.a = a;
+		pb.loop.b = null;
+		setLoopB(b);
+		R.api.seek(a);
+		R.api.play();
+	}
+
 	function loopCycle() {
 		if (pb.loop.a === null) setLoopA();
 		else if (pb.loop.b === null) setLoopB();
@@ -132,10 +119,54 @@
 
 	function loopChanged() {
 		drawTimeline();
+		R.emit('loop', pb.loop);
 		refreshUi();
 	}
 
-	/* ------------------------------------------------------------------ bookmarks */
+	const MISTAKE_KINDS = ['miss', 'bad', 'bomb', 'wall'];
+	const MISTAKE_GAP = 0.3;
+
+	function mistakeStops() {
+		const m = pb.mistakes;
+		const notes = R.api.notes();
+		const kinds = MISTAKE_KINDS.filter(k => cfg().jumpTo[k]);
+		if (m.notes === notes && m.kinds === kinds.join()) return m.stops;
+		Object.assign(m, {notes, kinds: kinds.join(), stops: [], current: -1});
+		for (const n of notes) {
+			const kind = R.api.noteKind(n);
+			if (!kinds.includes(kind)) continue;
+			let stop = m.stops[m.stops.length - 1];
+			if (!stop || n.time - stop.end > MISTAKE_GAP) m.stops.push((stop = {time: n.time, end: n.time, counts: {}}));
+			stop.end = n.time;
+			stop.counts[kind] = (stop.counts[kind] || 0) + 1;
+		}
+		return m.stops;
+	}
+
+	const stopStart = stop => Math.max(0, stop.time - U.clamp(Number(cfg().jumpLead) || 0, 0, 10));
+
+	function mistakeLabel(counts) {
+		return MISTAKE_KINDS.filter(k => counts[k])
+			.map(k => t('r.mistake.' + k) + (counts[k] > 1 ? ' ×' + counts[k] : ''))
+			.join(', ');
+	}
+
+	function jumpMistake(dir) {
+		stopReverse();
+		const stops = mistakeStops();
+		if (!stops.length) return R.api.notify(t('r.noMistakes'), 'fas fa-check');
+		const m = pb.mistakes;
+		const now = R.api.time();
+		const last = stops[m.current];
+		let i;
+		if (last && now > stopStart(last) - 0.05 && now <= last.time + 0.02) i = m.current + dir;
+		else if (dir > 0) i = stops.findIndex(s => s.time > now + 0.02);
+		else i = stops.filter(s => s.time < now - 0.02).length - 1;
+		if (i < 0 || i >= stops.length) return R.api.notify(t(dir > 0 ? 'r.noLaterMistake' : 'r.noEarlierMistake'), 'fas fa-check');
+		m.current = i;
+		R.api.seek(stopStart(stops[i]));
+		R.api.notify(t('r.atMistake', {what: mistakeLabel(stops[i].counts), time: fmt(stops[i].time), i: i + 1, n: stops.length}), 'fas fa-xmark');
+	}
 
 	async function loadBookmarks(info) {
 		pb.bookmarks = {key: info.key, title: info.title, scoreId: info.scoreId, items: []};
@@ -180,20 +211,15 @@
 		R.api.seek(next.t);
 	}
 
-	/* ------------------------------------------------------------------ official slow motion + low-acc cuts */
-
-	function addLowAccWindows(sc) {
+	function withLowAccWindows(windows, notes, s) {
 		const p = cfg();
-		const s = (sc.settings && sc.settings.settings) || {};
-		if (!R.active() || !p.slowOnLowAcc || !s.autoSpeedControls) return;
-		const notes = sc.replayData && sc.replayData.notes;
-		if (!notes) return;
+		if (!R.active() || !p.slowOnLowAcc || !s.autoSpeedControls || !notes) return windows;
 		const startOffset = parseFloat(s.offsetSlowBeginning || 0);
 		const endOffset = parseFloat(s.offsetSlowEnding || 0);
 		const threshold = Number(p.lowAccThreshold) || 100;
-		const windows = (sc.missWindows || []).slice();
+		windows = windows.slice();
 		for (const n of notes) {
-			if (!n || !(n.score > 0) || n.score >= threshold) continue;
+			if (!n || !(n.score > 0) || n.isChain || n.score >= threshold) continue;
 			const start = Math.max(0, n.time + startOffset);
 			windows.push([start, Math.max(start, n.time + endOffset)]);
 		}
@@ -204,11 +230,11 @@
 			if (last && w[0] <= last[1]) last[1] = Math.max(last[1], w[1]);
 			else merged.push(w.slice());
 		}
-		sc.missWindows = merged;
+		return merged;
 	}
 
-	/** Wrap the replayer's computeMissWindows() so low-accuracy cuts become extra slow-mo windows. */
 	function hookOfficialSlowMo() {
+		if (R.api.setSlowWindows) return R.api.setSlowWindows(withLowAccWindows([], R.replayInfo && R.replayInfo.notes, R.official.all()));
 		const sc = ctx.songControls();
 		if (!sc || typeof sc.computeMissWindows !== 'function') return;
 		if (!sc.__blpSlowHooked) {
@@ -216,7 +242,7 @@
 			sc.computeMissWindows = function (...args) {
 				const result = orig.apply(this, args);
 				try {
-					addLowAccWindows(this);
+					this.missWindows = withLowAccWindows(this.missWindows || [], this.replayData && this.replayData.notes, (this.settings && this.settings.settings) || {});
 				} catch (e) {
 					R.log.warn('low-acc slow-mo failed', e);
 				}
@@ -231,15 +257,6 @@
 		return !!R.official.get('autoSpeedControls');
 	}
 
-	/**
-	 * "Also slow down on low-accuracy cuts" and the replayer's own "Change speed around mistakes"
-	 * work as one switch: turning either one on or off does the same to the other.
-	 *
-	 * `changed` names the side that just changed ('ours' or 'official'). Otherwise (page load, or
-	 * a change made while no replay was open, e.g. on the options page) the value both last
-	 * agreed on (runtime slowLinked) shows which side moved since; with no record yet, the
-	 * replayer's own setting is kept.
-	 */
 	function linkSlowMo(changed) {
 		if (!R.active()) return;
 		const ours = !!cfg().slowOnLowAcc;
@@ -255,15 +272,12 @@
 		if (R.runtime.slowLinked !== value) R.setRuntime('slowLinked', value);
 	}
 
-	/** Called on every settings update: only a change of the BL+ switch itself counts as ours. */
 	function onOwnSettings() {
 		const ours = !!cfg().slowOnLowAcc;
 		const changed = pb.lastSlowSetting !== null && ours !== pb.lastSlowSetting;
 		pb.lastSlowSetting = ours;
 		linkSlowMo(changed ? 'ours' : null);
 	}
-
-	/* ------------------------------------------------------------------ pause at mistakes */
 
 	function onNote(evt) {
 		const p = cfg();
@@ -274,9 +288,6 @@
 		R.api.notify(t(label, {time: fmt(evt.note.time)}), 'fas fa-pause');
 	}
 
-	/* ------------------------------------------------------------------ speed buttons */
-
-	/** "0.5, 0.75, 1" → [0.5, 0.75, 1] (the replayer's speed range is 0–2). */
 	function speedList() {
 		const seen = new Set();
 		return String(cfg().speedButtons || '')
@@ -285,8 +296,6 @@
 			.filter(v => isFinite(v) && v > 0 && v <= 2 && !seen.has(v) && seen.add(v))
 			.slice(0, 8);
 	}
-
-	/* ------------------------------------------------------------------ remembered speed & JD */
 
 	function watchOfficialSpeed() {
 		const sp = R.api.getSpeed();
@@ -311,10 +320,6 @@
 		}, 250);
 	}
 
-	/* ------------------------------------------------------------------ timeline markers */
-
-	// Bookmarks and the loop region sit on top of the replayer's own timeline (which already draws
-	// the accuracy graph and mistake markers).
 	function ensureTimeline() {
 		const host = document.getElementById('timeline');
 		if (!host) return null;
@@ -362,8 +367,6 @@
 		}
 	}
 
-	/* ------------------------------------------------------------------ Settings → BL+ sections */
-
 	function renderPlayback(body) {
 		const ui = R.ui;
 		const s = cfg();
@@ -383,6 +386,9 @@
 				L.a !== null ? ui.h('span', {class: 'blp-r-hint blp-r-inline'}, fmt(L.a) + (L.b !== null ? ' → ' + fmt(L.b) : '')) : null
 			)
 		);
+		const key = action => ' (' + U.formatHotkey(R.get('hotkeys.bindings.' + action)) + ')';
+		body.appendChild(ui.row(ui.button(t('r.prevMistake'), () => jumpMistake(-1), {title: t('hk.prevMistake') + key('prevMistake')}), ui.button(t('r.nextMistake'), () => jumpMistake(1), {title: t('hk.nextMistake') + key('nextMistake')})));
+		body.appendChild(ui.range(t('f.playback.jumpLead'), {min: 0, max: 5, step: 0.25, value: s.jumpLead, unit: 's'}, v => R.setPath('playback.jumpLead', v)));
 		const speeds = speedList();
 		if (speeds.length) {
 			const now = R.api.getSpeed();
@@ -399,7 +405,7 @@
 		body.appendChild(
 			ui.toggle(t('f.playback.slowOnLowAcc'), s.slowOnLowAcc, v => {
 				R.setPath('playback.slowOnLowAcc', v);
-				R.official.set('autoSpeedControls', v); // the same switch as the replayer's own
+				R.official.set('autoSpeedControls', v);
 			})
 		);
 		if (s.slowOnLowAcc) {
@@ -435,16 +441,13 @@
 		body.appendChild(ui.row(ui.button(t('r.addBookmark'), () => addBookmark(), {icon: 'fas fa-bookmark', disabled: !pb.bookmarks.key})));
 	}
 
-	/* ------------------------------------------------------------------ module */
-
-	R.playback = {frameStep, addBookmark, setLoopA, setLoopB, clearLoop, toggleReverse, drawTimeline};
+	R.playback = {frameStep, jumpMistake, mistakeLabel, addBookmark, loop: () => pb.loop, setLoop, setLoopA, setLoopB, clearLoop, toggleReverse, drawTimeline};
 
 	R.register({
 		name: 'playback',
 		init(c) {
 			ctx = c;
-			const jd = document.getElementById('jd');
-			if (jd) jd.addEventListener('input', () => cfg().persistJd && R.setRuntime('lastJd', Number(jd.value)));
+			R.api.onJdInput(v => cfg().persistJd && R.setRuntime('lastJd', v));
 			R.on('songstart', restoreSpeedAndJd);
 			R.on('overlays', drawTimeline);
 			R.on('replayunload', () => {
@@ -454,9 +457,11 @@
 				pb.restoredFor = null;
 			});
 			R.on('note', onNote);
-			R.addHotkey('frameBack', () => frameStep(-1), {repeat: true});
-			R.addHotkey('frameForward', () => frameStep(1), {repeat: true});
+			R.addHotkey('frameBack', () => frameStep(-1), {repeat: true, replayOnly: true});
+			R.addHotkey('frameForward', () => frameStep(1), {repeat: true, replayOnly: true});
 			R.addHotkey('reverse', toggleReverse);
+			R.addHotkey('nextMistake', () => jumpMistake(1));
+			R.addHotkey('prevMistake', () => jumpMistake(-1));
 			R.addHotkey('loopCycle', loopCycle);
 			R.addHotkey('loopClear', () => clearLoop());
 			R.addHotkey('addBookmark', () => addBookmark());
@@ -476,7 +481,10 @@
 		},
 		onReady() {
 			pb.lastKnownSpeed = R.api.getSpeed();
-			R.official.onChange(() => linkSlowMo('official'));
+			R.official.onChange(() => {
+				linkSlowMo('official');
+				if (R.api.setSlowWindows) hookOfficialSlowMo();
+			});
 			onOwnSettings();
 			hookOfficialSlowMo();
 			if (R.api.isPlaying()) restoreSpeedAndJd();
@@ -491,7 +499,6 @@
 		onReplay(info) {
 			loadBookmarks(info);
 			if (R.api.isPlaying()) restoreSpeedAndJd();
-			// The replayer computes its windows on replay load; add ours once its data is in place.
 			setTimeout(hookOfficialSlowMo, 300);
 			setTimeout(drawTimeline, 500);
 		},

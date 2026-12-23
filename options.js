@@ -1,24 +1,12 @@
-/*
- * BeatLeaderPlus – options page.
- *
- * Rendered from lib/schema.js. Every change is saved immediately (debounced) to
- * chrome.storage, and every open BeatLeader tab applies it live through storage.onChanged.
- *
- * Scope: "Global" edits the global settings; selecting a domain edits that domain's override
- * set (only the differences to the global settings are stored – see lib/storage.js).
- *
- * Custom renderers (camera presets, paths, bookmarks, hitsounds, saber models, popup toggles,
- * backup tools, previews) are defined in RENDERERS below.
- */
 (function () {
 	'use strict';
 
-	const {utils: U, storage, defaults: D, i18n, schema, zip} = window.BLP;
+	const {utils: U, storage, defaults: D, i18n, schema, zip, changelog} = window.BLP;
 	const t = (k, v) => i18n.t(k, v);
 	const h = U.h;
 	const $ = id => document.getElementById(id);
 
-	const DOMAINS = ['beatleader.com', 'replay.beatleader.com', 'beatleader.xyz', 'replay.beatleader.xyz', 'beatleader.net', 'replay.beatleader.net'];
+	const DOMAINS = ['com', 'xyz', 'net'].flatMap(tld => ['', 'replay.', 'replayer.'].map(sub => sub + 'beatleader.' + tld));
 	const GLOBAL_ONLY_SECTIONS = ['general', 'popup', 'data'];
 	const AUDIO_EXT = /\.(mp3|ogg|oga|wav|m4a|aac|flac|webm)$/i;
 	const MODEL_EXT = /\.(glb|gltf|obj|saber)$/i;
@@ -26,7 +14,6 @@
 	const MAX_MODEL_BYTES = 32 * 1024 * 1024;
 	const BUILTIN_SOUNDS = ['builtin:click', 'builtin:tick', 'builtin:chime', 'builtin:buzz', 'builtin:thud', 'builtin:boom'];
 
-	/** Shortcuts used by the official replayer (shown as a hint when a BLP binding replaces one). */
 	const OFFICIAL_KEYS = {
 		Space: 'play / pause',
 		K: 'play / pause',
@@ -71,8 +58,6 @@
 		audioCtx: null,
 		previewBuffers: new Map(),
 	};
-
-	/* ------------------------------------------------------------------ state & saving */
 
 	function computeView() {
 		state.view = state.scope === 'global' ? state.global : U.withDefaults(U.deepMerge(state.global, state.overrides[state.scope] || {}), D.DEFAULT_SETTINGS);
@@ -138,8 +123,6 @@
 		const f = schema.allFields().find(x => x.path === path);
 		return f ? f.section : path.split('.')[0];
 	}
-
-	/* ------------------------------------------------------------------ field rendering */
 
 	function label(f) {
 		const key = schema.labelKey(f);
@@ -366,8 +349,6 @@
 		document.querySelectorAll('.row[data-when]').forEach(row => row.classList.toggle('dim', !get(row.dataset.when)));
 	}
 
-	/* ------------------------------------------------------------------ nav, scope, search */
-
 	function renderNav() {
 		const nav = $('nav');
 		nav.textContent = '';
@@ -431,8 +412,6 @@
 		$('noResults').textContent = any ? '' : t('opt.noResults', {q: state.query});
 	}
 
-	/* ------------------------------------------------------------------ hotkey capture */
-
 	function startCapture(f, btn) {
 		if (state.capturing) state.capturing.btn.classList.remove('capturing');
 		state.capturing = {f, btn};
@@ -468,27 +447,22 @@
 	function updateHotkeyWarnings() {
 		const bindings = get('hotkeys.bindings') || {};
 		const presets = get('camera.presets') || [];
-		const owners = {};
-		for (const [action, combo] of Object.entries(bindings)) {
-			const k = U.normalizeHotkey(combo);
-			if (k) (owners[k] = owners[k] || []).push(t('hk.' + action));
-		}
-		for (const p of presets) {
-			const k = U.normalizeHotkey(p.hotkey);
-			if (k) (owners[k] = owners[k] || []).push(p.name);
-		}
+		const placeOf = action => (D.GLOBAL_HOTKEY_ACTIONS.includes(action) ? 'both' : D.SITE_HOTKEY_ACTIONS.includes(action) ? 'site' : 'replay');
+		const owners = Object.entries(bindings)
+			.map(([action, combo]) => ({action, combo, name: t('hk.' + action), place: placeOf(action)}))
+			.concat(presets.map(p => ({combo: p.hotkey, name: p.name, place: 'replay'})));
 		document.querySelectorAll('[data-warn-for]').forEach(el => {
 			const action = el.dataset.warnFor.split('.').pop();
 			const k = U.normalizeHotkey(bindings[action]);
+			const place = placeOf(action);
+			const others = owners.filter(o => k && o.action !== action && U.normalizeHotkey(o.combo) === k && (o.place === place || o.place === 'both' || place === 'both'));
 			const msgs = [];
-			if (k && owners[k] && owners[k].length > 1) msgs.push(t('opt.hotkeyConflict', {other: owners[k].filter(n => n !== t('hk.' + action)).join(', ')}));
-			if (k && OFFICIAL_KEYS[k] && !D.GLOBAL_HOTKEY_ACTIONS.includes(action)) msgs.push(t('opt.hotkeyOfficial', {what: OFFICIAL_KEYS[k]}));
+			if (others.length) msgs.push(t('opt.hotkeyConflict', {other: others.map(o => o.name).join(', ')}));
+			if (k && OFFICIAL_KEYS[k] && place === 'replay') msgs.push(t('opt.hotkeyOfficial', {what: OFFICIAL_KEYS[k]}));
 			el.textContent = msgs.join(' · ');
 			el.classList.toggle('hidden', !msgs.length);
 		});
 	}
-
-	/* ------------------------------------------------------------------ previews */
 
 	function updateThemePreview() {
 		const el = document.querySelector('.theme-preview');
@@ -545,7 +519,6 @@
 		const box = document.querySelector('.visuals-preview');
 		if (!box) return;
 		const v = get('visuals');
-		// Saber colours come from the replayer's own Colors settings; preview its defaults.
 		const leftSaber = '#bf2121';
 		const rightSaber = '#335aff';
 		const leftNote = v.notes.override ? v.notes.left : leftSaber;
@@ -583,8 +556,6 @@
 	${vis.rightSaber ? `<line x1="440" y1="215" x2="370" y2="135" stroke="${rightSaber}" stroke-width="${8 * thick}" filter="url(#glow)" opacity="${Math.min(1, 0.3 + glow * 0.3)}"/><line x1="440" y1="215" x2="370" y2="135" stroke="${core(rightSaber)}" stroke-width="${3 * thick}"/>` : ''}
 </svg>`;
 	}
-
-	/* ------------------------------------------------------------------ audio preview helpers */
 
 	function audioCtx() {
 		if (!state.audioCtx) state.audioCtx = new AudioContext();
@@ -638,8 +609,6 @@
 		src.start();
 	}
 
-	/* ------------------------------------------------------------------ file helpers */
-
 	function pickFiles({accept = '', multiple = false, directory = false} = {}) {
 		return new Promise(resolve => {
 			const input = h('input', {type: 'file', accept, multiple});
@@ -666,8 +635,6 @@
 	}
 
 	const fmtBytes = n => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1024).toFixed(0) + ' KB');
-
-	/* ------------------------------------------------------------------ custom renderers */
 
 	const RENDERERS = {
 		themePreview,
@@ -1069,6 +1036,10 @@
 			box.appendChild(grid);
 		},
 
+		changelog(box) {
+			box.append(...changelog.elements(changelog.LOG));
+		},
+
 		async dataTools(box) {
 			const incHits = h('input', {type: 'checkbox'});
 			const incModels = h('input', {type: 'checkbox'});
@@ -1152,7 +1123,6 @@
 				const [sync, local] = await Promise.all([chrome.storage.sync.getBytesInUse(null), chrome.storage.local.getBytesInUse(null)]);
 				usage.textContent = t('opt.storageUsage', {sync: fmtBytes(sync), local: fmtBytes(local)});
 			} catch (e) {
-				/* getBytesInUse unsupported */
 			}
 		},
 	};
@@ -1190,8 +1160,6 @@
 		});
 	}
 
-	/* ------------------------------------------------------------------ boot */
-
 	async function load() {
 		state.global = await storage.loadSettings();
 		state.overrides = await storage.loadDomainOverrides();
@@ -1219,7 +1187,6 @@
 			render();
 		});
 
-		// Changes made elsewhere (popup, replay panel, another options tab).
 		storage.onSettingsChanged(async () => {
 			const fresh = await storage.loadSettings();
 			const overrides = await storage.loadDomainOverrides();

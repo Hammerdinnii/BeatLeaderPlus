@@ -46,7 +46,6 @@ a {
 	color: var(--accent);
 }
 
-/* ---------------------------------------------------------------- sidebar */
 .sidebar {
 	position: sticky;
 	top: 0;
@@ -133,7 +132,6 @@ a {
 	line-height: 1.4;
 }
 
-/* ---------------------------------------------------------------- main */
 main {
 	min-width: 0;
 	padding: 0 32px 80px;
@@ -208,6 +206,69 @@ main {
 
 .section-head p {
 	margin: 0;
+}
+
+.release {
+	padding: 12px 0;
+}
+
+.release + .release {
+	border-top: 1px solid var(--border);
+}
+
+.release h3 {
+	margin: 0;
+	font-size: 15px;
+}
+
+.release h3 span {
+	margin-left: 8px;
+	color: var(--muted);
+	font-size: 12px;
+	font-weight: 400;
+}
+
+.release h4 {
+	margin: 12px 0 0;
+	color: var(--primary);
+	font-size: 13px;
+}
+
+.release .where {
+	display: block;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.release .where b {
+	font-weight: 600;
+}
+
+.release li {
+	margin-bottom: 6px;
+}
+
+.release .shot {
+	display: block;
+	width: fit-content;
+	margin: 8px 0 16px;
+}
+
+.release .shot img {
+	display: block;
+	max-width: min(100%, 560px);
+	max-height: 420px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+}
+
+.release .shot:hover img {
+	border-color: var(--primary);
+}
+
+.release ul {
+	margin: 6px 0 0;
+	padding-left: 20px;
 }
 
 .notice {
@@ -433,7 +494,6 @@ textarea.code {
 	margin-top: 2px;
 }
 
-/* ---------------------------------------------------------------- custom blocks */
 .custom {
 	padding: 10px 0;
 	border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
@@ -534,7 +594,6 @@ textarea.code {
 	padding: 40px;
 }
 
-/* ---------------------------------------------------------------- previews */
 .theme-preview {
 	border-radius: 12px;
 	overflow: hidden;

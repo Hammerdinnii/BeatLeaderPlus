@@ -1,25 +1,4 @@
 #!/usr/bin/env python3
-"""Generate the test .saber files used by tests/unit/unity-saber.test.js.
-
-A .saber file is a Unity asset bundle. This script writes small custom sabers the way Unity lays
-them out, using UnityPy's database of Unity type trees so every object has exactly the fields a
-real Unity build of that version writes. It then loads each file back with UnityPy and stores
-what UnityPy decodes (meshes, textures, descriptor) as the expected result, so the JavaScript
-reader is checked against an independent implementation.
-
-    python3 -m pip install UnityPy==1.25.4
-    python3 tests/tools/make_saber.py tests/fixtures
-
-Each saber: a "_CustomSaber" root with a SaberDescriptor (name, author), "LeftSaber" and
-"RightSaber" children with a blade and a handle (rotated, offset, two submeshes, two
-materials), plus an inactive object and a disabled renderer that must not show up.
-
-extras-unity2021.3.saber adds what Unity builds at load time or keeps outside the bundle: a
-stick using Unity's built-in Cylinder mesh and Default-Material, a mesh from an unknown external
-file, TextMeshPro text with its font asset (SDF atlas, glyph and character tables), a legacy
-TextMesh, a trail renderer, materials that are see-through, additive, cut out or (alpha 0)
-solid, and a BC7 texture with a block in each mode.
-"""
 import base64
 import hashlib
 import json
@@ -38,7 +17,6 @@ from UnityPy.helpers.UnityVersion import UnityVersion
 from UnityPy.streams import EndianBinaryWriter
 
 VARIANTS = [
-    # name, Unity version, serialized file format, bundle format, compression, vertex data in .resS
     ("saber-unity2018.1-lzma", "2018.1.6f1", 17, 6, "lzma", False),
     ("saber-unity2019.4-lz4", "2019.4.28f1", 21, 7, "lz4", False),
     ("saber-unity2021.3-lz4-ress", "2021.3.16f1", 22, 7, "lz4", True),
@@ -54,7 +32,6 @@ NUMBERS = {
 
 
 def clone(n):
-    """Type tree nodes are C-backed and can't be deep-copied; copy them field by field."""
     return TypeTreeNode(
         m_Level=n.m_Level, m_Type=n.m_Type, m_Name=n.m_Name, m_ByteSize=n.m_ByteSize, m_Version=n.m_Version,
         m_Children=[clone(c) for c in n.m_Children], m_TypeFlags=n.m_TypeFlags, m_VariableCount=n.m_VariableCount,
@@ -69,7 +46,6 @@ def node_for(class_id, unity):
 
 
 def finish_node(root):
-    """Fill the per-node fields Unity writes that the type database leaves empty."""
     for index, n in enumerate(root.traverse()):
         n.m_Index = index
         n.m_TypeFlags = 1 if n.m_Type == "Array" else 0
@@ -79,7 +55,6 @@ def finish_node(root):
 
 
 def child(node, *path):
-    """Descend by field name; "[]" steps into an array's element type."""
     for name in path:
         if name == "[]":
             node = node.m_Children[0].m_Children[1]
@@ -118,9 +93,6 @@ def pptr(path_id, file_id=0):
 
 def vec(x, y, z):
     return {"x": float(x), "y": float(y), "z": float(z)}
-
-
-# ---------------------------------------------------------------------------- hand-built type trees
 
 
 def tnode(t, name, size=-1, meta=0, children=()):
@@ -169,7 +141,6 @@ def set_levels(node, level=0):
 
 
 def mono_node(unity, fields):
-    """A MonoBehaviour type tree: Unity's own fields, then the script's."""
     node = node_for(114, unity)
     node.m_Children.extend(fields)
     set_levels(node)
@@ -177,11 +148,7 @@ def mono_node(unity, fields):
     return node
 
 
-# ---------------------------------------------------------------------------- geometry
-
-
 def box(x0, x1, y0, y1, z0, z1):
-    """24 vertices (4 per face, so normals and UVs are per face) and 12 triangles."""
     faces = [
         ((1, 0, 0), [(x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)]),
         ((-1, 0, 0), [(x0, y0, z1), (x0, y1, z1), (x0, y1, z0), (x0, y0, z0)]),
@@ -198,7 +165,6 @@ def box(x0, x1, y0, y1, z0, z1):
             normals.append(n)
             uvs.append(((k in (1, 2)) * 1.0, (k in (2, 3)) * 0.5 + f / 12))
             colors.append((f / 5, 1 - f / 5, 0.5, 1.0))
-        # Unity winds triangles clockwise when seen from the front.
         tris.append([base, base + 1, base + 2, base, base + 2, base + 3])
     return verts, normals, uvs, colors, tris
 
@@ -215,10 +181,10 @@ def mesh_object(node, name, geometry, submesh_faces, base_vertex_for_second, res
     pad = (-len(stream0)) % 16
     data = stream0 + bytes(pad) + stream1 + bytes((-len(stream1)) % 16)
     channels = [{"stream": 0, "offset": 0, "format": 0, "dimension": 0} for _ in range(14)]
-    channels[0] = {"stream": 0, "offset": 0, "format": 0, "dimension": 3}  # position, float32
-    channels[1] = {"stream": 0, "offset": 12, "format": 0, "dimension": 3}  # normal, float32
-    channels[3] = {"stream": 1, "offset": 0, "format": 2, "dimension": 4}  # color, unorm8
-    channels[4] = {"stream": 1, "offset": 4, "format": 1, "dimension": 2}  # uv0, float16
+    channels[0] = {"stream": 0, "offset": 0, "format": 0, "dimension": 3}
+    channels[1] = {"stream": 0, "offset": 12, "format": 0, "dimension": 3}
+    channels[3] = {"stream": 1, "offset": 0, "format": 2, "dimension": 4}
+    channels[4] = {"stream": 1, "offset": 4, "format": 1, "dimension": 2}
 
     index_bytes = b""
     submeshes = []
@@ -253,22 +219,18 @@ def mesh_object(node, name, geometry, submesh_faces, base_vertex_for_second, res
     return obj
 
 
-# ---------------------------------------------------------------------------- textures
-
-
 def rgb565(r, g, b):
     return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
 
 
 def dxt1_texture():
-    """8×8 DXT1: four blocks, one of them in 3-color + transparent mode."""
     blocks = []
     specs = [((255, 0, 0), (0, 0, 255), 0x1B1B1B1B), ((0, 255, 0), (255, 255, 0), 0xE4E4E4E4),
              ((255, 255, 255), (0, 0, 0), 0x00FF00FF), ((30, 30, 30), (200, 100, 50), 0x3C3C3C3C)]
     for k, (c0, c1, bits) in enumerate(specs):
         a, b = rgb565(*c0), rgb565(*c1)
         if k == 3:
-            a, b = min(a, b), max(a, b)  # c0 <= c1: 3 colors and transparent black
+            a, b = min(a, b), max(a, b)
         elif a <= b:
             a, b = b, a
         blocks.append(struct.pack("<HHI", a, b, bits))
@@ -276,7 +238,6 @@ def dxt1_texture():
 
 
 def dxt5_texture():
-    """4×4 DXT5 with an alpha gradient."""
     alpha_bits = 0
     for i in range(16):
         alpha_bits |= (i % 8) << (3 * i)
@@ -290,7 +251,6 @@ def rgba32_texture():
     return 4, 4, 4, data
 
 
-# A tiny TextMeshPro-style font: glyphs made of bars, stored as a signed distance field.
 FONT_POINT_SIZE = 16
 FONT_PADDING = 4
 GLYPH = {"w": 10, "h": 14, "bx": 1, "by": 14, "adv": 12}
@@ -310,7 +270,6 @@ def glyph_rect(i):
 
 
 def sdf_atlas():
-    """Alpha8, rows bottom-up: 0.5 on each glyph's edge, ±(padding + 1) pixels → 0…1."""
     spread = FONT_PADDING + 1
     data = bytearray(ATLAS_W * ATLAS_H)
     for i, bars in enumerate(GLYPH_BARS.values()):
@@ -324,7 +283,6 @@ def sdf_atlas():
 
 
 def box_distance(px, py, bar):
-    """Signed distance to a box (negative inside)."""
     x0, x1, y0, y1 = bar
     qx = abs(px - (x0 + x1) / 2) - (x1 - x0) / 2
     qy = abs(py - (y0 + y1) / 2) - (y1 - y0) / 2
@@ -332,11 +290,10 @@ def box_distance(px, py, bar):
 
 
 def bc7_texture():
-    """16×8 BC7: one block in each of the 8 modes, the other bits arbitrary (any bits are valid)."""
     blocks = b""
     for mode in range(8):
         v = int.from_bytes(hashlib.md5(b"bc7-%d" % mode).digest(), "little")
-        v = (v & ~((1 << (mode + 1)) - 1)) | (1 << mode)  # mode m: m zero bits, then a one
+        v = (v & ~((1 << (mode + 1)) - 1)) | (1 << mode)
         blocks += v.to_bytes(16, "little")
     return 16, 8, 25, blocks
 
@@ -352,11 +309,7 @@ def texture_object(node, name, spec):
     return obj
 
 
-# ---------------------------------------------------------------------------- serialized file
-
-
 def write_serialized(unity, version, types, objects, script_types, cab_name, externals=()):
-    """types: [(class_id, node, script_index, script_name)], objects: [(path_id, type_index, bytes)]."""
     little = "<"
     meta = bytearray()
     header_size = 48 if version >= 22 else 20
@@ -372,8 +325,8 @@ def write_serialized(unity, version, types, objects, script_types, cab_name, ext
             meta.append(0)
 
     cstr(unity)
-    put("i", 19)  # StandaloneWindows64
-    put("?", True)  # type trees included
+    put("i", 19)
+    put("?", True)
     put("i", len(types))
     for class_id, node, script_index, script_name in types:
         put("i", class_id)
@@ -386,7 +339,7 @@ def write_serialized(unity, version, types, objects, script_types, cab_name, ext
         node.dump_blob(w, version)
         meta.extend(w.bytes)
         if version >= 21:
-            put("i", 0)  # type dependencies
+            put("i", 0)
 
     data = bytearray()
     entries = []
@@ -411,12 +364,12 @@ def write_serialized(unity, version, types, objects, script_types, cab_name, ext
     put("i", len(externals))
     for path in externals:
         cstr("")
-        meta.extend(bytes(16))  # GUID
-        put("i", 0)  # type
+        meta.extend(bytes(16))
+        put("i", 0)
         cstr(path)
     if version >= 20:
-        put("i", 0)  # ref types
-    cstr("")  # user information
+        put("i", 0)
+    cstr("")
 
     data_offset = header_size + len(meta)
     data_offset += (-data_offset) % 16
@@ -431,9 +384,6 @@ def write_serialized(unity, version, types, objects, script_types, cab_name, ext
     return out + bytes(data)
 
 
-# ---------------------------------------------------------------------------- bundle
-
-
 def compress(data, kind):
     if kind == "lz4":
         return lz4.block.compress(data, mode="high_compression", compression=12, store_size=False), 3
@@ -444,7 +394,6 @@ def compress(data, kind):
 
 
 def write_bundle(unity, bundle_format, kind, files):
-    """files: [(path, bytes, flags)]"""
     payload = b"".join(f[1] for f in files)
     chunk = 1 << 17 if kind == "lz4" else max(1, len(payload))
     blocks = []
@@ -479,15 +428,11 @@ def write_bundle(unity, bundle_format, kind, files):
     return bytes(out)
 
 
-# ---------------------------------------------------------------------------- saber
-
-
 def build(unity, sf_version, bundle_format, kind, streamed, extras=False):
     cab = "CAB-" + hashlib.md5(unity.encode()).hexdigest()
     resource = {"path": "archive:/%s/%s.resS" % (cab, cab), "data": b""} if streamed else None
     nodes = {cid: node_for(cid, unity) for cid in (1, 4, 21, 23, 28, 33, 43, 115, 142)}
 
-    # MonoBehaviour with the SaberDescriptor fields appended after Unity's own.
     mb = node_for(114, unity)
     name_node = next(c for c in mb.m_Children if c.m_Name == "m_Name")
     script_node = next(c for c in mb.m_Children if c.m_Name == "m_Script")
@@ -502,8 +447,8 @@ def build(unity, sf_version, bundle_format, kind, streamed, extras=False):
     finish_node(mb)
     nodes[114] = mb
 
-    objects = []  # (path_id, type key, dict); the type key is the class ID or a script's name
-    type_info = {}  # type key → (class ID, node, script index, script name) for MonoBehaviours
+    objects = []
+    type_info = {}
     next_id = [1]
 
     def add(class_id, value):
@@ -578,7 +523,7 @@ def build(unity, sf_version, bundle_format, kind, streamed, extras=False):
     entry(root_go)[2]["m_Component"] = component_list(root_t, desc)
 
     s45 = 0.7071067811865476
-    _, left_t = node_object("LeftSaber", root_t, pos=(-0.25, 0.1, 0.0))  # root placement is ignored in game
+    _, left_t = node_object("LeftSaber", root_t, pos=(-0.25, 0.1, 0.0))
     node_object("Blade", left_t, mesh_blade, [mat_blade_l])
     node_object("Handle", left_t, mesh_handle, [mat_handle, mat_accent], pos=(0, 0, -0.05), rot=(0, 0, s45, s45))
     node_object("EventGlow", left_t, mesh_blade, [mat_accent], active=False)
@@ -593,11 +538,9 @@ def build(unity, sf_version, bundle_format, kind, streamed, extras=False):
         externals = ["library/unity default resources", "resources/unity_builtin_extra", "archive:/CAB-other/CAB-other"]
         for cid in (96, 102, 224):
             nodes[cid] = node_for(cid, unity)
-        # Unity's built-in Cylinder with its Default-Material, and a mesh from a file that isn't here.
         node_object("Stick", left_t, pptr(10206, 1), [pptr(10303, 2)], pos=(0, 0, -0.1), scale=(0.03, 0.1, 0.03))
         node_object("Mystery", left_t, pptr(777, 3), [mat_accent])
 
-        # TextMeshPro: font asset (SDF atlas + tables), its material, and a 3D text object.
         def script_type(key, name):
             pid = add(115, obj(115, m_Name=name, m_ClassName=name, m_Namespace="TMPro", m_AssemblyName="Unity.TextMeshPro.dll"))
             script_types.append(pid)
@@ -663,8 +606,6 @@ def build(unity, sf_version, bundle_format, kind, streamed, extras=False):
         entry(left_t)[2]["m_Children"].append(pptr(label_t))
         label_text = add("tmp_text", merge(default(type_info["tmp_text"][1]), {
             "m_GameObject": pptr(label_go), "m_Enabled": 1, "m_Script": pptr(text_script),
-            # A color tag, a "\n" typed as two characters (TextMeshPro turns it into a line break)
-            # and a character the font doesn't have.
             "m_text": "TILE<color=#FF8000>+</color>\\nHI!", "m_fontAsset": pptr(font), "m_sharedMaterial": pptr(tmp_mat),
             "m_fontColor": rgba((1.0, 1.0, 1.0, 1.0)), "m_fontSize": 2.0, "m_fontStyle": 0,
             "m_HorizontalAlignment": 2, "m_VerticalAlignment": 512, "m_textAlignment": 65535,
@@ -673,7 +614,6 @@ def build(unity, sf_version, bundle_format, kind, streamed, extras=False):
         entry(label_go)[2]["m_Component"] = component_list(label_t, add(33, obj(33, m_GameObject=pptr(label_go), m_Mesh=pptr(0))),
                                                           renderer(label_go, [tmp_mat]), label_text)
 
-        # Legacy TextMesh (yellow, bold, centered) and a trail renderer on the right saber.
         old_go, old_t = node_object("OldText", right_t, pos=(0, 0, -0.1))
         old_text = add(102, obj(102, m_GameObject=pptr(old_go), m_Text="BL+", m_CharacterSize=0.1, m_LineSpacing=1.0, m_Anchor=4, m_Alignment=1,
                                 m_FontSize=20, m_FontStyle=1, m_RichText=True, m_Color={"rgba": 0xFF00FFFF}))
@@ -681,8 +621,6 @@ def build(unity, sf_version, bundle_format, kind, streamed, extras=False):
         trail_go, trail_t = node_object("Trail", right_t)
         entry(trail_go)[2]["m_Component"] = component_list(trail_t, add(96, obj(96, m_GameObject=pptr(trail_go), m_Enabled=True)))
 
-        # How parts are drawn: color alpha 0 (no glow in the game) stays solid; the render queue,
-        # render type and blend factors make parts see-through, additive or cut out.
         glass = material("Glass", (0.6, 0.8, 1.0, 0.35), 0, [], m_CustomRenderQueue=3000)
         shine = material("Shine", (1.0, 0.9, 0.5, 0.5), 0, [("_SrcBlend", 5), ("_DstBlend", 1)])
         leaf = material("Leaf", (0.3, 1.0, 0.3, 1.0), tex_dxt5, [("_Cutoff", 0.3)], stringTagMap=[("RenderType", "TransparentCutout")])
@@ -716,14 +654,11 @@ def build(unity, sf_version, bundle_format, kind, streamed, extras=False):
     return write_bundle(unity, bundle_format, kind, files)
 
 
-# ---------------------------------------------------------------------------- reference data from UnityPy
-
-
 def reference(data):
     env = UnityPy.load(data)
     ref = {"meshes": {}, "textures": {}, "materials": {}, "descriptor": None}
     for obj in env.objects:
-        tree = obj.parse_as_dict()  # every object must parse
+        tree = obj.parse_as_dict()
         if obj.type.name == "Mesh":
             mesh = obj.parse_as_object()
             h = MeshHandler(mesh)
@@ -735,11 +670,9 @@ def reference(data):
                 "uvs": [c for v in h.m_UV0 for c in v],
                 "colors": [c for v in h.m_Colors for c in v],
                 "submeshes": [[i for tri in sub for i in tri] for sub in h.get_triangles()],
-                # Unity adds baseVertex to every index of a submesh; get_triangles() leaves it out.
                 "baseVertex": [sm.get("baseVertex", 0) for sm in tree["m_SubMeshes"]],
             }
         elif obj.type.name == "Texture2D":
-            # UnityPy flips images to top-down; flip back to Unity's bottom-up row order.
             img = obj.parse_as_object().image.convert("RGBA").transpose(Image.Transpose.FLIP_TOP_BOTTOM)
             ref["textures"][tree["m_Name"]] = {"width": img.width, "height": img.height, "rgba": base64.b64encode(img.tobytes()).decode()}
         elif obj.type.name == "Material":

@@ -1,15 +1,3 @@
-/*
- * BeatLeaderPlus – extra hitsounds (PAGE world).
- *
- * The replayer plays a hitsound for good cuts (and lets you pick the file and volume). It is
- * silent for bad cuts, misses and bomb hits; this module adds a sound for each of those, using
- * built-in synthesised sounds or an imported hitsound pack. Volumes are relative to the replayer's
- * own hitsound slider, so its mixer still controls everything.
- *
- * Scheduling: each frame we look 150 ms of song time ahead and schedule the replay's events on our
- * AudioContext clock (converted with the playback speed), so sounds land on time. Seeking or
- * pausing cancels everything not yet played.
- */
 (function () {
 	'use strict';
 
@@ -19,14 +7,12 @@
 	const t = (k, v) => R.t(k, v);
 
 	const LOOKAHEAD = 0.15;
-	const SLOTS = ['bad', 'miss', 'bomb'];
+	const SLOTS = R.viewer && R.viewer.hasBadCutSound ? ['miss', 'bomb'] : ['bad', 'miss', 'bomb'];
 	const BUILTINS = ['builtin:click', 'builtin:tick', 'builtin:chime', 'builtin:buzz', 'builtin:thud', 'builtin:boom'];
 	const OFFICIAL_DEFAULT_VOLUME = 0.3;
 
 	const au = {ac: null, out: null, buffers: new Map(), packNames: [], packLoaded: false, cursor: -1, pending: []};
 	const cfg = () => R.settings.audio;
-
-	/* ------------------------------------------------------------------ built-in sounds */
 
 	function synth(ac, seconds, fn) {
 		const len = Math.max(1, Math.floor(ac.sampleRate * seconds));
@@ -50,8 +36,6 @@
 		};
 	}
 
-	/* ------------------------------------------------------------------ audio context */
-
 	function ensureContext() {
 		if (au.ac) return au.ac;
 		const AC = window.AudioContext || window.webkitAudioContext;
@@ -61,7 +45,6 @@
 		au.out.connect(au.ac.destination);
 		const builtins = buildBuiltins(au.ac);
 		for (const k of Object.keys(builtins)) au.buffers.set(k, builtins[k]);
-		// Browsers start contexts suspended until a user gesture.
 		const resume = () => au.ac && au.ac.state === 'suspended' && au.ac.resume().catch(() => {});
 		['pointerdown', 'keydown'].forEach(ev => window.addEventListener(ev, resume, {capture: true}));
 		return au.ac;
@@ -87,14 +70,12 @@
 		}
 	}
 
-	/** The replayer's hitsound slider, normalised so its default level is 1. */
 	function officialVolumeFactor() {
+		if (R.viewer) return U.clamp(R.api.hitsoundVolume(), 0, 3);
 		const slider = document.getElementById('hitsoundSlider');
 		const v = slider ? Number(slider.value) : OFFICIAL_DEFAULT_VOLUME;
 		return U.clamp((isFinite(v) ? v : OFFICIAL_DEFAULT_VOLUME) / OFFICIAL_DEFAULT_VOLUME, 0, 3);
 	}
-
-	/* ------------------------------------------------------------------ scheduling */
 
 	function cancelPending() {
 		const now = au.ac ? au.ac.currentTime : 0;
@@ -103,7 +84,6 @@
 				try {
 					p.src.stop();
 				} catch (e) {
-					/* already stopped */
 				}
 			}
 		}
@@ -153,8 +133,6 @@
 		}
 	}
 
-	/* ------------------------------------------------------------------ Settings → BL+ section */
-
 	function renderAudio(body) {
 		const ui = R.ui;
 		const c = cfg();
@@ -173,8 +151,6 @@
 		}
 	}
 
-	/* ------------------------------------------------------------------ module */
-
 	R.audio = {
 		preview(slotName) {
 			if (!ensureContext()) return;
@@ -186,7 +162,6 @@
 	R.register({
 		name: 'audio',
 		init() {
-			// Sent by the bridge when the options page imports a new hitsound pack.
 			R.onCommand('reloadHitsounds', () => {
 				for (const k of Array.from(au.buffers.keys())) if (k.startsWith('pack:')) au.buffers.delete(k);
 				au.packLoaded = false;

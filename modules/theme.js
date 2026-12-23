@@ -1,14 +1,3 @@
-/*
- * BeatLeaderPlus – website theme engine (content script, isolated world).
- *
- * Generates one <style> element from the settings and keeps it up to date. Runs at
- * document_start so the custom palette is applied before first paint.
- *
- * The BeatLeader website is themed through CSS custom properties (--background, --foreground,
- * --textColor, --beatleader-primary, ...). We re-map those to our --blp-* palette so every
- * component picks up the theme without per-component rules. Everything BLP adds to the page
- * uses the --blp-* variables directly (see styles/theme.css).
- */
 (function () {
 	'use strict';
 
@@ -19,7 +8,6 @@
 	const STYLE_ID = 'blp-theme-style';
 	const CUSTOM_ID = 'blp-custom-css';
 
-	/** Named groups of selectors for the "hide page elements" switches. */
 	const HIDE_GROUPS = {
 		header: ['nav.ssr-page-container', 'body > nav', '.navbar', 'header.site-header'],
 		footer: ['footer', '.footer'],
@@ -68,8 +56,6 @@
 	--blp-hover: ${hover};
 	--blp-on-primary: ${U.contrastText(c.primary)};
 }
-/* html:root has higher specificity than the site's :root rules, so we win even against
-   site themes that also use !important, regardless of stylesheet order. */
 html:root, html:root body, html:root main {
 	--background: ${c.background} !important;
 	--foreground: ${c.surface} !important;
@@ -155,7 +141,6 @@ body { line-height: 1.3 !important; }
 			.split('\n')
 			.map(s => s.trim())
 			.filter(s => s && !/[{}<>]/.test(s));
-		// One rule per selector so a single invalid selector does not disable the others.
 		for (const sel of custom) css += `${sel} { display: none !important; }\n`;
 		return css;
 	}
@@ -172,7 +157,6 @@ body { line-height: 1.3 !important; }
 			el.setAttribute('data-blp', '');
 		}
 		if (el.textContent !== css) el.textContent = css;
-		// Keep our styles last so they win over late-loaded site styles.
 		const parent = document.head || document.documentElement;
 		if (el.parentNode !== parent || el.nextElementSibling) parent.appendChild(el);
 	}
@@ -180,7 +164,6 @@ body { line-height: 1.3 !important; }
 	const theme = {
 		HIDE_GROUPS,
 
-		/** Build the full CSS for a settings object (also used by the options page live preview). */
 		buildCss(settings, {isReplay = false} = {}) {
 			if (!settings || !settings.general.enabled) return '';
 			const t = settings.theme;
@@ -208,7 +191,6 @@ body { line-height: 1.3 !important; }
 
 		apply(settings) {
 			const isReplay = !!(BLP.page && BLP.page.isReplayHost);
-			// Content scripts also match CDN subdomains (raw JSON / files); only style real pages.
 			if (BLP.page && !BLP.page.isSiteHost && !isReplay) return theme.remove();
 			const run = () => {
 				upsertStyle(STYLE_ID, theme.buildCss(settings, {isReplay}));
@@ -216,7 +198,6 @@ body { line-height: 1.3 !important; }
 				document.documentElement.classList.toggle('blp-themed', !!(settings.general.enabled && settings.theme.enabled && !isReplay));
 			};
 			run();
-			// At document_start <head> may not exist yet; re-append once it does so we stay last.
 			if (!document.head) {
 				document.addEventListener('DOMContentLoaded', run, {once: true});
 			}

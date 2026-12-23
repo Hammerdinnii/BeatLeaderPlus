@@ -1,34 +1,3 @@
-/*
- * BeatLeaderPlus – replay runtime core (PAGE / MAIN world).
- *
- * Injected into the BeatLeader web replayer by modules/replay-bridge.js. Because this runs in the
- * page's own JavaScript world it can talk to A-Frame directly (window.AFRAME, <a-scene>
- * components such as `song`, `song-controls`, `replay-loader`, `camera-mover`, …).
- *
- * The core provides everything the feature modules (camera, visuals, playback, hud, audio,
- * export) share:
- *   BLPR.settings / BLPR.runtime     current effective settings and persisted runtime values
- *   BLPR.request(type, payload)      request/response messaging with the content-script bridge
- *   BLPR.patchSettings(patch)        apply a settings change locally and persist it
- *   BLPR.on / emit                   event bus ('settings', 'replay', 'note', 'seek', 'speed', …)
- *   BLPR.waitForScene()              MutationObserver + polling until the A-Frame scene is ready
- *   BLPR.ctx                         live references to scene, components and key entities
- *   BLPR.api                         time / seek / speed / play / pause / notify helpers
- *   BLPR.register(module)            module lifecycle: init, onSettings, onReplay, tick, tock, maintain
- *   BLPR.addHotkey(action, fn)       replay-page shortcuts (bindings come from settings.hotkeys)
- *
- * EXTENDING: create injected/my-feature.js that calls BLPR.register({name: 'my-feature', init(ctx)
- * {...}, tick(frame) {...}}), add it to FILES in modules/replay-bridge.js before
- * injected-replay.js, and list it in web_accessible_resources (covered by injected/*.js).
- *
- * Replay internals used (from the open-source BeatLeader replayer):
- *   scene.components.song                getCurrentTime(), getDuration(), speed, setPlaybackRate()
- *   scene.components['song-controls']    seek(time), baseSongSpeed
- *   scene.components['replay-loader']    replay {info, frames, notes, heights}, allStructs
- *   scene.systems.state.state            isPlaying, isPaused, score {score, accuracy, combo, …}
- *   events                               replayloaded, replayunload, timechanged, songstartaudio,
- *                                        colorChanged, showHotkeyNotification
- */
 (function () {
 	'use strict';
 
@@ -52,9 +21,14 @@
 	R.log = U.createLogger('[BLP:replay]', () => R.settings && R.settings.general.debug);
 	R.t = (key, vars) => BLP.i18n.t(key, vars);
 	R.active = () => !!(R.settings && R.settings.general.enabled);
-	R.get = (path, fallback) => U.getPath(R.settings, path, fallback);
 
-	/* ------------------------------------------------------------------ event bus */
+	R.setOverlaysHidden = function (hidden) {
+		if (!!R.overlaysHidden === hidden) return;
+		R.overlaysHidden = hidden;
+		R.ui.applyOfficialVisibility();
+		R.emit('overlays', hidden);
+	};
+	R.get = (path, fallback) => U.getPath(R.settings, path, fallback);
 
 	const listeners = {};
 	R.on = function (type, fn) {
@@ -74,8 +48,6 @@
 			}
 		}
 	};
-
-	/* ------------------------------------------------------------------ bridge */
 
 	const pending = new Map();
 	let seq = 0;
@@ -97,8 +69,8 @@
 	};
 
 	const commandHandlers = {};
-	/** Register a handler for commands sent by the popup / global hotkeys. */
 	R.onCommand = (action, fn) => (commandHandlers[action] = fn);
+	R.runCommand = (action, payload = {}) => commandHandlers[action](payload);
 
 	window.addEventListener('message', e => {
 		if (e.source !== window || !e.data || e.data.channel !== CHANNEL || e.data.dir !== 'c2p') return;
@@ -113,7 +85,6 @@
 		}
 		if (msg.type === 'settings') {
 			const incoming = msg.payload && msg.payload.settings;
-			// Keep local edits that have not been flushed yet, so the storage echo can't revert them.
 			const merged = incoming && Object.keys(queuedPatch).length ? U.deepMerge(incoming, queuedPatch) : incoming;
 			applySettings(merged, msg.payload && msg.payload.locale);
 			return;
@@ -132,8 +103,6 @@
 		}
 	});
 
-	/* ------------------------------------------------------------------ settings */
-
 	let rawSettings = null;
 
 	function applySettings(settings, locale) {
@@ -145,7 +114,6 @@
 		for (const m of R.modules) safeCall(m, 'onSettings', R.settings);
 	}
 
-	/** Apply settings that only last for this page view (e.g. from a shared link). */
 	R.setSessionOverrides = function (overrides) {
 		R.sessionOverrides = overrides && Object.keys(overrides).length ? overrides : null;
 		if (rawSettings) applySettings(rawSettings);
@@ -158,12 +126,8 @@
 		R.request('patchSettings', {patch}).catch(err => R.log.warn('could not save settings', err));
 	}, 400);
 
-	/**
-	 * Change settings from inside the replay page (panel controls, dragging the HUD, ...).
-	 * Applied locally right away for responsiveness, persisted (debounced) through the bridge.
-	 */
 	R.patchSettings = function (patch) {
-		R.sessionOverrides = null; // the user took control; drop link-provided overrides
+		R.sessionOverrides = null;
 		rawSettings = U.deepMerge(rawSettings || R.settings || {}, patch);
 		queuedPatch = U.deepMerge(queuedPatch, patch);
 		applySettings(rawSettings);
@@ -180,8 +144,6 @@
 		persistRuntime();
 	};
 
-	/* ------------------------------------------------------------------ scene discovery */
-
 	function sceneReady() {
 		const A = window.AFRAME;
 		const scene = document.querySelector('a-scene');
@@ -191,7 +153,6 @@
 		return scene;
 	}
 
-	/** Resolve once AFRAME, the <a-scene> and the replay components exist (MutationObserver + polling). */
 	R.waitForScene = function (timeoutMs = 0) {
 		return new Promise((resolve, reject) => {
 			const found = sceneReady();
@@ -279,8 +240,6 @@
 		};
 	}
 
-	/* ------------------------------------------------------------------ API helpers */
-
 	const api = (R.api = {});
 
 	api.song = () => R.ctx && R.ctx.song();
@@ -288,11 +247,14 @@
 		const s = api.song();
 		return s && s.getDuration ? s.getDuration() || 0 : 0;
 	};
-	/** Current song time in seconds (cached per frame while the runtime ticks). */
 	api.time = () => {
 		if (R.frame.fresh) return R.frame.time;
 		const s = api.song();
 		return s && s.getCurrentTime ? s.getCurrentTime() : 0;
+	};
+	api.rate = () => {
+		const s = api.song();
+		return s ? Number(s.speed) || 0 : 1;
 	};
 	api.isPlaying = () => !!(R.ctx && R.ctx.state().isPlaying);
 	api.play = () => {
@@ -335,10 +297,6 @@
 		return s ? Number(s.speed) || 1 : 1;
 	};
 
-	/**
-	 * Set playback speed with full precision. Updates song-controls' base speed (otherwise its tick
-	 * would reset the rate), the audio rate and the official slider UI.
-	 */
 	api.setSpeed = function (value, {internal = false} = {}) {
 		const v = U.round(U.clamp(Number(value) || 0, 0, 2), 4);
 		const sc = R.ctx && R.ctx.songControls();
@@ -359,13 +317,6 @@
 		R.emit('speed', {value: v, internal});
 	};
 
-	/* ------------------------------------------------------------------ the replayer's own settings */
-
-	/**
-	 * Read and change the replayer's own settings (its `settings` component, saved in its
-	 * localStorage). Changes go through its own menu control when there is one, the same way a
-	 * click does, so the official menu, its value labels and its saved settings stay in sync.
-	 */
 	const official = (R.official = {});
 	official.all = () => {
 		const os = R.ctx && R.ctx.officialSettings();
@@ -398,7 +349,6 @@
 		os.settings[key] = value;
 		os.sync();
 	};
-	/** fn(settings) after any change to the replayer's own settings. */
 	official.onChange = fn => R.ctx && R.ctx.scene.addEventListener('settingsChanged', e => fn((e.detail && e.detail.settings) || official.all() || {}));
 
 	api.getJd = () => {
@@ -415,6 +365,10 @@
 			if (bg && bg.setNewJD) bg.setNewJD(Number(v));
 		}
 	};
+	api.onJdInput = fn => {
+		const el = document.getElementById('jd');
+		if (el) el.addEventListener('input', () => fn(Number(el.value)));
+	};
 
 	api.replay = () => {
 		const rl = R.ctx && R.ctx.replayLoader();
@@ -426,7 +380,6 @@
 	};
 	api.scoreId = () => new URLSearchParams(location.search).get('scoreId');
 
-	/** Show a short notification using the replayer's own hotkey notification (or our toast). */
 	api.notify = function (text, icon = 'fas fa-star') {
 		if (R.settings && !R.settings.general.showToasts) return;
 		const scene = R.ctx && R.ctx.scene;
@@ -434,7 +387,6 @@
 		else if (R.ui) R.ui.toast(text);
 	};
 
-	/** Classify a replay note struct: good | bad | miss | bomb | wall. */
 	api.noteKind = function (note) {
 		if (!note) return 'good';
 		if (note.score === -5) return 'wall';
@@ -444,7 +396,6 @@
 		return 'good';
 	};
 
-	/** Hand (0 left / 1 right) for a note struct. */
 	api.noteHand = function (note) {
 		if (note && note.cutInfo && typeof note.cutInfo.saberType === 'number') return note.cutInfo.saberType;
 		const id = note && note.id;
@@ -452,7 +403,24 @@
 		return 0;
 	};
 
-	/** Index of the last note with time <= t (binary search over allStructs, which is time-sorted). */
+	const FREE_SWING_BEFORE = [3, 6, 7, 10];
+	const FREE_SWING_AFTER = [2, 6, 7, 9, 10];
+
+	api.cutPoints = function (note) {
+		const none = {max: note.isBlock ? note.max || note.maxScore || 115 : 0, pre: 0, post: 0, acc: 0};
+		if (api.noteKind(note) !== 'good') return none;
+		if (none.max === 20) return Object.assign(none, {acc: 20});
+		if (note.pre !== undefined) return {max: none.max, pre: note.pre, post: note.post, acc: note.acc};
+		const c = note.cutInfo;
+		if (!c) return none;
+		return {
+			max: none.max,
+			pre: FREE_SWING_BEFORE.includes(note.scoringType) ? 70 : Math.round(70 * U.clamp(c.beforeCutRating, 0, 1)),
+			post: none.max === 85 ? 0 : FREE_SWING_AFTER.includes(note.scoringType) ? 30 : Math.round(30 * U.clamp(c.afterCutRating, 0, 1)),
+			acc: Math.round(15 * (1 - U.clamp(c.cutDistanceToCenter / 0.3, 0, 1))),
+		};
+	};
+
 	api.noteIndexAt = function (notes, t) {
 		let lo = 0;
 		let hi = notes.length - 1;
@@ -467,7 +435,6 @@
 		return ans;
 	};
 
-	/** Height offset the replayer applies to tracked objects (see replay-player.js). */
 	api.heightOffset = function (time) {
 		const replay = api.replay();
 		if (!replay) return 0;
@@ -488,7 +455,6 @@
 		return U.clamp((h - 1.8) * 0.5, -0.2, 0.6);
 	};
 
-	/** Convert a replay cut point (Beat Saber space) to scene space. */
 	api.cutPointToScene = function (note, out) {
 		const THREE = R.ctx.THREE;
 		const v = out || new THREE.Vector3();
@@ -496,8 +462,6 @@
 		if (!cp) return null;
 		return v.set(cp.x, cp.y - api.heightOffset(note.time), -cp.z);
 	};
-
-	/* ------------------------------------------------------------------ replay info */
 
 	function replayInfoFromLoader() {
 		const replay = api.replay();
@@ -516,7 +480,7 @@
 	}
 
 	function onReplayLoaded() {
-		const info = replayInfoFromLoader();
+		const info = R.viewer ? R.viewer.replayInfo() : replayInfoFromLoader();
 		if (!info) return;
 		if (R.replayInfo && R.replayInfo.key === info.key && R.replayInfo.notes === info.notes) return;
 		R.replayInfo = info;
@@ -526,7 +490,18 @@
 		for (const m of R.modules) safeCall(m, 'onReplay', info);
 	}
 
-	/* ------------------------------------------------------------------ module registry */
+	function onReplayUnloaded() {
+		R.replayInfo = null;
+		noteCursor = -1;
+		R.emit('replayunload');
+		for (const m of R.modules) safeCall(m, 'onReplayUnload');
+	}
+
+	function onSeeked() {
+		R.frame.seeked = true;
+		seekInFlight = false;
+		R.emit('timechanged');
+	}
 
 	function safeCall(mod, fnName, ...args) {
 		if (!mod || typeof mod[fnName] !== 'function') return undefined;
@@ -552,28 +527,25 @@
 	};
 	R.module = name => R.modules.find(m => m.name === name) || null;
 
-	/* ------------------------------------------------------------------ frame loop */
-
 	let noteCursor = -1;
 	let lastMaintain = 0;
 
 	function frameTick(now, delta) {
 		if (!R.ctx) return;
-		const song = R.ctx.song();
 		const f = R.frame;
 		f.prevTime = f.time;
-		const t = song && song.getCurrentTime ? song.getCurrentTime() : f.time;
+		f.fresh = false;
+		const t = R.api.time();
 		f.time = t;
 		f.fresh = true;
 		f.now = now;
 		f.dt = Math.min(0.1, Math.max(0, (delta || 16) / 1000));
 		f.playing = api.isPlaying();
-		f.speed = song ? Number(song.speed) || 0 : 1;
+		f.speed = api.rate();
 		const jump = Math.abs(t - f.prevTime);
 		const expected = f.dt * Math.max(f.speed, 0.05) * 4 + 0.15;
 		if (jump > expected || t < f.prevTime - 1e-4) f.seeked = true;
 
-		// Note event stream: fire 'note' for every replay event passed while playing forward.
 		const notes = R.replayInfo ? R.replayInfo.notes : null;
 		if (notes && notes.length) {
 			if (f.seeked || noteCursor < 0) {
@@ -615,17 +587,13 @@
 		if (!scene.hasAttribute('blp-runtime')) scene.setAttribute('blp-runtime', '');
 	}
 
-	/* ------------------------------------------------------------------ hotkeys */
-
 	const hotkeyHandlers = {};
 	const hotkeyProviders = [];
 	const GLOBAL_ACTIONS = ['openOptions', 'toggleTheme', 'toggleOverlays', 'nextMap', 'prevMap'];
 
-	/** Bind a replay action (key from settings.hotkeys.bindings[action]). opts.repeat allows key repeat. */
 	R.addHotkey = function (action, fn, opts = {}) {
-		hotkeyHandlers[action] = {fn, repeat: !!opts.repeat};
+		hotkeyHandlers[action] = {fn, repeat: !!opts.repeat, replayOnly: !!opts.replayOnly};
 	};
-	/** Dynamic bindings (e.g. camera preset hotkeys): provider returns [{combo, run}]. */
 	R.addHotkeyProvider = fn => hotkeyProviders.push(fn);
 
 	window.addEventListener(
@@ -641,8 +609,9 @@
 			for (const action of Object.keys(hotkeyHandlers)) {
 				if (GLOBAL_ACTIONS.includes(action)) continue;
 				if (!U.hotkeyMatches(e, bindings[action])) continue;
-				consume();
 				const h = hotkeyHandlers[action];
+				if (h.replayOnly && !R.replayInfo) return;
+				consume();
 				if (e.repeat && !h.repeat) return;
 				R.log.debug('hotkey', action);
 				try {
@@ -672,7 +641,18 @@
 		true
 	);
 
-	/* ------------------------------------------------------------------ boot */
+	function followScene(scene) {
+		scene.addEventListener('replayloaded', () => setTimeout(onReplayLoaded, 0));
+		scene.addEventListener('replayunload', onReplayUnloaded);
+		scene.addEventListener('timechanged', onSeeked);
+		scene.addEventListener('songstartaudio', () => R.emit('songstart'));
+		const poll = setInterval(() => {
+			if (api.replay() && api.notes().length) {
+				onReplayLoaded();
+				clearInterval(poll);
+			}
+		}, 500);
+	}
 
 	R.boot = async function () {
 		if (R.__booted) return;
@@ -687,34 +667,25 @@
 			return;
 		}
 
-		const scene = await R.waitForScene();
-		R.ctx = buildContext(scene);
+		if (R.viewer) {
+			R.ctx = await R.viewer.start({
+				tick: frameTick,
+				tock: frameTock,
+				replayLoaded: onReplayLoaded,
+				replayUnloaded: onReplayUnloaded,
+				songStarted: () => R.emit('songstart'),
+				seeked: onSeeked,
+			});
+		} else {
+			const scene = await R.waitForScene();
+			R.ctx = buildContext(scene);
+			installRuntimeComponent(scene);
+		}
 		R.log.info('scene ready');
 
-		installRuntimeComponent(scene);
 		for (const m of R.modules) safeCall(m, 'init', R.ctx);
 		for (const m of R.modules) safeCall(m, 'onSettings', R.settings);
-
-		scene.addEventListener('replayloaded', () => setTimeout(onReplayLoaded, 0));
-		scene.addEventListener('replayunload', () => {
-			R.replayInfo = null;
-			noteCursor = -1;
-			R.emit('replayunload');
-			for (const m of R.modules) safeCall(m, 'onReplayUnload');
-		});
-		scene.addEventListener('timechanged', () => {
-			R.frame.seeked = true;
-			seekInFlight = false;
-			R.emit('timechanged');
-		});
-		scene.addEventListener('songstartaudio', () => R.emit('songstart'));
-		// Our scripts may arrive after the replay finished loading.
-		const poll = setInterval(() => {
-			if (api.replay() && api.notes().length) {
-				onReplayLoaded();
-				clearInterval(poll);
-			}
-		}, 500);
+		if (!R.viewer) followScene(R.ctx.scene);
 
 		R.onCommand('status', () => ({
 			ready: true,

@@ -1,26 +1,3 @@
-/*
- * BeatLeaderPlus – visual additions (PAGE world).
- *
- * Only what the replayer doesn't already offer. Saber colors, light / wall / bomb / background
- * colors, saber width, trail type and length, lasers / floor / lights and headset opacity all stay
- * in the replayer's own Settings menu; these additions build on them:
- *
- *   - note colors independent of saber colors (beat-generator colors), chain and arc colors
- *   - trail color, thickness (vertex shader patch) and brightness on top of the official trail
- *   - saber glow intensity and styles: neon, particle, custom GLTF/GLB/OBJ model
- *   - bloom on the glowing parts of custom models: each gets a copy on GLOW_LAYER that only
- *     bloom.js draws (into its bloom pass), never the replayer's cameras
- *   - miss / bad-cut / bomb flashes, 3D mistake markers, hit particles
- *   - show / hide sabers, trails, notes, bombs, walls, arcs and chains (THREE layers, so the
- *     replayer's own visibility logic and object pools are never touched)
- *   - accuracy heat: notes tinted with the cut score they receive in this replay
- *   - note size (notes, bombs, chains) and wall opacity (a uniform added to the wall shader)
- *   - brightness / contrast / saturation of the 3D view (a CSS filter on the canvas, which the
- *     screenshot and clip code applies to its copies as well)
- *
- * Controls live in Settings → BL+ (sections "Notes & walls", "Sabers & trails", "Effects", "Show",
- * "Picture").
- */
 (function () {
 	'use strict';
 
@@ -71,16 +48,12 @@
 
 	const brighten = hex => U.mixColors(hex, '#ffffff', 0.35);
 
-	/* ------------------------------------------------------------------ colors */
-
-	/** The saber color currently set in the replayer's Colors tab. */
 	function saberColor(hand) {
 		const el = document.getElementById(hand + 'SaberColor');
 		return el && U.isHexColor(el.value) ? el.value : OFFICIAL_SABER[hand];
 	}
 	R.saberColor = saberColor;
 
-	/** Notes normally follow the saber colors; the override sets beat-generator's colors directly. */
 	function applyNoteColors() {
 		const bg = ctx.beatGenerator();
 		if (!bg || !bg.colors) return;
@@ -108,8 +81,6 @@
 		}
 	}
 
-	/* ------------------------------------------------------------------ trails */
-
 	function patchTrailShader(mat, width) {
 		if (!mat || !mat.vertexShader) return;
 		mat.userData = mat.userData || {};
@@ -133,7 +104,6 @@
 		mat.needsUpdate = true;
 	}
 
-	/** Color, thickness and brightness on top of the official trail (type and length stay official). */
 	function updateTrails() {
 		const s = vis().sabers;
 		const on = R.active() && s.trailOverride;
@@ -155,14 +125,11 @@
 				try {
 					trail.updateColor();
 				} catch (e) {
-					/* trail not initialised */
 				}
 			}
 		}
 		st.trailTouched = on;
 	}
-
-	/* ------------------------------------------------------------------ saber styles & models */
 
 	function setMaterialProp(el, prop, value) {
 		if (!el || !el.components.material) return;
@@ -185,12 +152,8 @@
 		updateCustomModels();
 	}
 
-	/* ------------------------------------------------------------------ custom saber models */
-
 	const MODEL_EXT = /\.(glb|gltf|obj|saber)$/i;
 	const MAX_MODEL_BYTES = 32 * 1024 * 1024;
-	// The replayer's saber, in its .saberContainer: a 1 m blade from the hilt towards -Y and a
-	// 0.155 m handle towards +Y. Auto-fit maps a model onto that.
 	const SABER_LENGTH = 1.155;
 	const HANDLE_END = 0.155;
 	const DEG = Math.PI / 180;
@@ -208,7 +171,6 @@
 		});
 	}
 
-	/** Everything a loaded model depends on; when it changes the model is loaded again. */
 	function modelKey(hand, s) {
 		const url = String(s.customModel[hand] || '').trim();
 		if (!url) return '';
@@ -227,7 +189,6 @@
 			const slot = st.models[hand];
 			const key = want ? modelKey(hand, s) : '';
 			if (slot.key !== key) {
-				// A-Frame entities override remove(), so detach through the parent.
 				if (slot.el && slot.el.parentNode) slot.el.parentNode.removeChild(slot.el);
 				if (slot.objUrl) URL.revokeObjectURL(slot.objUrl);
 				Object.assign(slot, {key, url: key.split('|')[0], el: null, objUrl: null, loaded: false, state: key ? 'loading' : '', error: '', info: null, glow: 0});
@@ -252,7 +213,6 @@
 		refreshModelUi();
 	}
 
-	/** The model file's bytes: from extension storage (stored:<name>) or a URL. */
 	async function modelBytes(url) {
 		if (url.startsWith('stored:')) {
 			const data = await R.request('getSaberModel', {name: url.slice(7)}, 30000);
@@ -263,7 +223,6 @@
 		return {name: modelName(url), data: await res.arrayBuffer()};
 	}
 
-	/** .saber files are parsed once and shared by both hands (they hold both sabers). */
 	function parsedSaber(url) {
 		let entry = st.saberFiles.get(url);
 		if (!entry) {
@@ -298,7 +257,6 @@
 			const parsed = await parsedSaber(url);
 			if (slot.key !== key) return;
 			slot.info = {name: parsed.name, author: parsed.author, warnings: parsed.warnings};
-			// Already placed in saber space by the reader: no auto-fit.
 			ent.setObject3D('mesh', buildSaberObject(parsed, hand, m));
 			container.appendChild(ent);
 			slot.el = ent;
@@ -314,9 +272,8 @@
 			slot.objUrl = URL.createObjectURL(new Blob([file.data], {type: file.mime || 'application/octet-stream'}));
 			src = slot.objUrl;
 		}
-		if (slot.key !== key) return; // settings changed while loading
+		if (slot.key !== key) return;
 		if (modelFormat(name) === 'obj') {
-			// OBJ files carry no colors: use the saber color, flat like the replayer's own blade.
 			ent.setAttribute('material', {shader: 'flat', color: saberColor(hand)});
 			ent.setAttribute('obj-model', 'obj: url(' + src + ')');
 		} else ent.setAttribute('gltf-model', 'url(' + src + ')');
@@ -333,13 +290,11 @@
 
 	const isPowerOfTwo = n => n > 0 && (n & (n - 1)) === 0;
 
-	/** three.js textures for a parsed .saber, created once per file. */
 	function saberTextures(parsed) {
 		if (!parsed.threeTextures) {
 			parsed.threeTextures = parsed.textures.map(tex => {
 				const tx = new THREE.DataTexture(tex.data, tex.width, tex.height, THREE.RGBAFormat);
 				const pot = isPowerOfTwo(tex.width) && isPowerOfTwo(tex.height);
-				// Unity stores rows bottom-up like WebGL, so no flip.
 				tx.flipY = false;
 				tx.wrapS = tx.wrapT = pot ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
 				tx.magFilter = THREE.LinearFilter;
@@ -352,24 +307,14 @@
 		return parsed.threeTextures;
 	}
 
-	/** One saber of a parsed .saber file as a three.js group. */
-	/* ------------------------------------------------------------------ bloom copies */
-
-	// Objects on this layer are invisible to every camera except bloom.js's glow pass.
 	const GLOW_LAYER = 11;
 
 	function glowMaterial(color, map, opacity) {
 		return new THREE.MeshBasicMaterial({color, map: map || null, transparent: true, opacity: opacity == null ? 1 : opacity, side: THREE.DoubleSide, depthWrite: false, fog: false});
 	}
 
-	/** Which parts bloom: 'glow' (like the game), 'colored' (saber-colored) or 'all'. */
 	const bloomSource = s => ((s || vis().sabers).bloom || {}).source || 'glow';
 
-	/* ------------------------------------------------------------------ saber text */
-
-	// TextMeshPro text from a .saber: glyph quads over the font's signed distance field atlas, cut
-	// at the material's edge with an optional outline, like TextMeshPro's own shader. The text
-	// color comes per vertex (rich text <color> tags), the face color from the material.
 	const TEXT_VERTEX = [
 		'attribute vec4 blpColor;',
 		'varying vec2 vUv;',
@@ -424,9 +369,8 @@
 		});
 	}
 
-	let noGlow = null; // stands in for the parts of a glow copy that don't glow
+	let noGlow = null;
 
-	/** Adds the glowing materials of `mesh` (others null) as a copy that only the glow pass draws. */
 	function addGlowCopy(mesh, glowMaterials) {
 		const list = Array.isArray(glowMaterials) ? glowMaterials : [glowMaterials];
 		if (!list.some(Boolean)) return 0;
@@ -447,7 +391,6 @@
 
 	R.saberGlow = {
 		layer: GLOW_LAYER,
-		/** Glow copies on the custom models currently shown. */
 		count: () => Object.values(st.models).reduce((n, slot) => n + (slot.loaded && slot.el ? slot.glow || 0 : 0), 0),
 	};
 
@@ -462,18 +405,14 @@
 				map.repeat.set(mat.repeat[0], mat.repeat[1]);
 				map.offset.set(mat.offset[0], mat.offset[1]);
 			}
-			// Materials marked for custom colors take the saber color, as in the game.
 			const tint = mat.saberColor || m.tint;
 			const color = tint ? new THREE.Color(saberColor(hand)) : new THREE.Color(mat.color[0], mat.color[1], mat.color[2]);
 			if (mat.text && map) return textMaterial(mat, color, map);
-			// The reader says how each part is drawn; a color's alpha only counts when it's see-through.
 			const params = {color, map, transparent: mat.transparent, opacity: mat.transparent ? mat.color[3] : 1, side: THREE.DoubleSide};
 			if (mat.blend === 'additive') Object.assign(params, {blending: THREE.AdditiveBlending, depthWrite: false});
 			if (mat.blend === 'cutout' && map) params.alphaTest = Math.min(0.99, Math.max(0.01, mat.cutoff));
 			return m.unlit ? new THREE.MeshBasicMaterial(params) : new THREE.MeshStandardMaterial(Object.assign(params, {roughness: 0.6, metalness: 0.1}));
 		});
-		// The game blooms each part by its material's _Glow / _Bloom value. The other bloom sources
-		// add the saber-colored parts, or everything, at full glow.
 		const source = bloomSource();
 		const glowMaterials = parsed.materials.map((mat, i) => {
 			const colored = mat.saberColor || m.tint;
@@ -510,7 +449,6 @@
 		return typeof r.invert === 'function' ? r.copy(matrix).invert() : r.getInverse(matrix);
 	}
 
-	/** Bounding box of everything under `root`, in root's own coordinates. */
 	function localBounds(root) {
 		root.updateMatrixWorld(true);
 		const toRoot = invert(root.matrixWorld);
@@ -529,10 +467,6 @@
 		return {box, size, center: box.getCenter(new THREE.Vector3()), axis, length: size[axis]};
 	}
 
-	/**
-	 * Scale and turn the model so its longest side runs along the blade. Saber models keep the grip
-	 * at their origin, so the end nearest the origin goes to the hilt.
-	 */
 	function fitModel(mesh) {
 		mesh.position.set(0, 0, 0);
 		mesh.quaternion.set(0, 0, 0, 1);
@@ -552,9 +486,6 @@
 	}
 
 	function prepareModel(mesh, hand, m) {
-		// glTF models mark glowing parts with an emissive color; those get bloom copies (added
-		// after the conversion below, so it doesn't touch them). The other bloom sources add the
-		// whole model (tinted: it is all saber-colored).
 		const source = bloomSource();
 		const whole = source === 'all' || (source === 'colored' && m.tint);
 		const glowFor = mat => {
@@ -577,7 +508,6 @@
 				let base = mat.color ? mat.color.clone() : new THREE.Color(1, 1, 1);
 				let map = mat.map || null;
 				const em = mat.emissive;
-				// Glowing sabers often keep their look in the emissive color over a dark base.
 				if (m.unlit && em && em.r + em.g + em.b > 0.05 && base.r + base.g + base.b < 0.3) {
 					base = em.clone();
 					map = mat.emissiveMap || map;
@@ -605,8 +535,6 @@
 		for (const [o, g] of glowing) addGlowCopy(o, g);
 		if (m.autoFit) fitModel(mesh);
 	}
-
-	/* ------------------------------------------------------------------ model drop zone & preview */
 
 	async function importModel(file) {
 		const name = file.name || 'model';
@@ -647,7 +575,6 @@
 			ui.h('div', {class: 'blp-r-drop-title'}, st.dropBusy ? t('r.modelSaving') : t('r.modelDrop')),
 			ui.h('div', {class: 'blp-r-hint'}, st.dropError || t('r.modelFormats'))
 		);
-		// Keep drops away from the replayer's own drag-and-drop (it opens dropped replays and maps).
 		const stop = e => {
 			e.preventDefault();
 			e.stopPropagation();
@@ -687,7 +614,6 @@
 	const PREVIEW_W = 220;
 	const PREVIEW_H = 110;
 
-	/** The loaded model shown in the drop zone (right saber first, like most saber previews). */
 	function previewSource() {
 		for (const hand of ['right', 'left']) {
 			const slot = st.models[hand];
@@ -708,7 +634,6 @@
 		return preview.canvas;
 	}
 
-	/** A copy of the model, laid along X and centered, turning around its own length. */
 	function previewModel(mesh) {
 		const copy = mesh.clone();
 		copy.position.set(0, 0, 0);
@@ -757,7 +682,6 @@
 		return true;
 	}
 
-	/** Runs while the drop zone is on screen; the next render of the section restarts it. */
 	function startPreview() {
 		if (preview.raf) return;
 		const loop = () => {
@@ -792,7 +716,6 @@
 			if (!ref) continue;
 			const slot = st.models[hand];
 			const status = slot.state === 'loading' ? ' · ' + t('r.modelLoading') : slot.state === 'error' ? ' · ' + slot.error : slot.state === 'loaded' ? ' · ' + t('r.modelLoaded') : '';
-			// .saber files name themselves (and their author) in their descriptor.
 			const info = slot.info;
 			const label = info && info.name ? (info.author ? t('r.modelBy', {name: info.name, author: info.author}) : info.name) : modelName(ref);
 			if (info) for (const w of info.warnings) if (!warnings.includes(w)) warnings.push(w);
@@ -803,7 +726,6 @@
 				)
 			);
 		}
-		// What the reader skipped or changed (parts it can't show, missing characters, …).
 		if (warnings.length === 1) body.appendChild(ui.hint(t('r.modelNote') + ' ' + warnings[0]));
 		else if (warnings.length) {
 			const open = st.notesOpen;
@@ -836,14 +758,11 @@
 		}
 	}
 
-	/* ------------------------------------------------------------------ particles */
-
 	function setAttr(geo, name, attr) {
 		if (geo.setAttribute) geo.setAttribute(name, attr);
 		else geo.addAttribute(name, attr);
 	}
 
-	/** Soft round sprite so particles render as glowing dots instead of squares. */
 	function dotTexture() {
 		const c = document.createElement('canvas');
 		c.width = c.height = 64;
@@ -994,8 +913,6 @@
 		}
 	}
 
-	/* ------------------------------------------------------------------ flash & markers */
-
 	function flash(hex) {
 		let el = document.getElementById('blp-r-flash');
 		if (!el) {
@@ -1081,8 +998,6 @@
 		spawnMarker(evt.note, colorFor);
 	}
 
-	/* ------------------------------------------------------------------ visibility (layers) */
-
 	function setHidden(obj, hidden) {
 		obj.traverse(o => {
 			const ud = o.userData;
@@ -1140,8 +1055,6 @@
 		}
 	}
 
-	/* ------------------------------------------------------------------ accuracy heat & chain tint */
-
 	function tintBeat(beat, hex) {
 		const blockEl = beat.blockEl;
 		if (!blockEl || blockEl.materialToReset) return false;
@@ -1185,12 +1098,8 @@
 		st.chainTinted = chainOn;
 	}
 
-	/* ------------------------------------------------------------------ note size & wall opacity */
-
 	const SIZED = new Set(['notes', 'bombs', 'chains']);
 
-	// The replayer only scales a note's inner block, never the note entity itself (apart from its
-	// loading-screen cubes, which live outside the beat container), so the entity scale is ours.
 	function updateBeatSizes() {
 		const container = ctx.beatContainer;
 		if (!container) return;
@@ -1204,7 +1113,6 @@
 		st.beatsSized = size !== 1;
 	}
 
-	/** Adds an opacity factor to the replayer's wall shader (once per material). */
 	function patchWallMaterial(mat) {
 		if (!mat || !mat.uniforms || !mat.fragmentShader) return false;
 		if (!mat.userData.__blpWall) {
@@ -1233,9 +1141,6 @@
 		st.wallsFaded = faded;
 	}
 
-	/* ------------------------------------------------------------------ picture */
-
-	/** CSS filter for the 3D view ('' when unchanged). Export uses it for screenshots and clips. */
 	function pictureFilter() {
 		const p = vis().picture;
 		if (!R.active() || !p) return '';
@@ -1259,8 +1164,6 @@
 	}
 
 	R.pictureFilter = () => (ctx ? pictureFilter() : '');
-
-	/* ------------------------------------------------------------------ Settings → BL+ sections */
 
 	const set = (path, value) => R.setPath('visuals.' + path, value);
 
@@ -1346,8 +1249,6 @@
 		body.appendChild(grid);
 	}
 
-	/* ------------------------------------------------------------------ module */
-
 	R.register({
 		name: 'visuals',
 		init(c) {
@@ -1357,7 +1258,6 @@
 			st.v2 = new THREE.Vector3();
 			st.particles = createParticles(1500);
 			R.on('note', onNote);
-			// Saber color changes in the replayer reset beat-generator's colors; re-apply ours after.
 			['colorChanged', 'colorReset', 'colorsFetched'].forEach(ev => c.scene.addEventListener(ev, () => setTimeout(applyNoteColors, 0)));
 			R.addHotkey('toggleHeat', () => {
 				const on = !vis().accuracyHeat.enabled;
@@ -1376,7 +1276,6 @@
 			applySaberStyle();
 			applyPicture();
 			if (!R.active()) {
-				// Ticks stop while disabled, so restore everything right away.
 				updateTrails();
 				updateVisibility();
 				updateBeatTints();

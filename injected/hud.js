@@ -1,33 +1,16 @@
-/*
- * BeatLeaderPlus – additions to the replayer's score HUD (PAGE world).
- *
- * The replayer already shows score, accuracy, FC accuracy, combo, multiplier, misses and energy
- * as 3D text (#scoreContainer). This module adds lines in the same style (its `scoreText` mixin),
- * placed under the existing ones and hidden whenever the replayer's "Show HUD" is off:
- *
- *   - PP estimate (from the map's BeatLeader ratings; ranked maps only, modifiers ignored)
- *   - last cut score with its pre / post / accuracy breakdown (optional)
- *
- * and lets the HUD be resized, raised or lowered, recolored and trimmed to the parts you want.
- * Hidden parts use THREE layers (like visuals.js), so the replayer's own visibility bindings keep
- * working underneath.
- *
- * It also owns the "toggle overlays" command, which hides everything BeatLeaderPlus draws.
- */
 (function () {
 	'use strict';
 
 	const R = window.BLPR;
 	if (!R || R.module('hud')) return;
-	const U = window.BLP.utils;
+	const {utils: U, pp: PP} = window.BLP;
 	const t = (k, v) => R.t(k, v);
 
 	let ctx = null;
-	const hud = {pp: null, lastCut: null, ratings: null, ratingsFor: null, layoutTouched: false, hiddenParts: new Set(), colorKey: ''};
+	const hud = {pp: null, lastCut: null, rank: null, ratings: null, ratingsFor: null, layoutTouched: false, hiddenParts: new Set(), colorKey: ''};
 
 	const cfg = () => R.settings.overlay;
 
-	// The HUD's parts in the replayer's markup (#scoreContainer).
 	const HUD_PARTS = {
 		score: ['#scoreTextContainer'],
 		accuracy: ['#accuracy', '#fcAccuracy'],
@@ -36,10 +19,8 @@
 		misses: ['#misses'],
 		energy: ['#energyBar'],
 	};
-	const HUD_TEXTS = ['#score', '#accuracy', '#fcAccuracy', '#combo', '#multiplier', '#misses', '#blpHudPp', '#blpHudLastCut'];
-	const HUD_PIVOT = {y: 1, z: -4}; // middle of the HUD: resizing keeps it centred there
-
-	/* ------------------------------------------------------------------ HUD layout, parts, color */
+	const HUD_TEXTS = ['#score', '#accuracy', '#fcAccuracy', '#combo', '#multiplier', '#misses', '#blpHudPp', '#blpHudLastCut', '#blpHudRank'];
+	const HUD_PIVOT = {y: 1, z: -4};
 
 	function applyHudLayout() {
 		const container = ctx.scene.querySelector('#scoreContainer');
@@ -50,7 +31,6 @@
 		const dy = h ? Number(h.height) || 0 : 0;
 		if (f === 1 && dy === 0 && !hud.layoutTouched) return;
 		o.scale.setScalar(f);
-		// Scale around the pivot, turning with the container on 360° maps (it only spins around Y).
 		const c = Math.cos(o.rotation.y);
 		const sn = Math.sin(o.rotation.y);
 		const py = HUD_PIVOT.y * (1 - f);
@@ -89,14 +69,14 @@
 	function applyHudColor() {
 		const h = cfg().hud;
 		const color = R.active() && h.colorOverride && U.isHexColor(h.color) ? h.color : '';
-		const key = color + '|' + (hud.pp ? 1 : 0) + (hud.lastCut ? 1 : 0);
+		const key = color + '|' + (hud.pp ? 1 : 0) + (hud.lastCut ? 1 : 0) + (hud.rank ? 1 : 0);
 		if (key === hud.colorKey) return;
 		let done = true;
 		for (const sel of HUD_TEXTS) {
 			const el = ctx.scene.querySelector(sel);
 			const text = el && el.components && el.components.text;
 			if (!text || !text.data) {
-				done = done && !(el && el.hasAttribute('text')); // still initialising: try again later
+				done = done && !(el && el.hasAttribute('text'));
 				continue;
 			}
 			if (el.__blpHudColor === undefined) el.__blpHudColor = text.data.color;
@@ -138,7 +118,7 @@
 		try {
 			const score = await R.request('resolveScore', {scoreId});
 			const d = (score && score.difficulty) || (score && score.leaderboard && score.leaderboard.difficulty) || {};
-			if (d.accRating > 0) hud.ratings = {accRating: d.accRating, passRating: d.passRating || 0, techRating: d.techRating || 0};
+			hud.ratings = PP.ratings(d, score && score.modifiers);
 		} catch (e) {
 			R.log.debug('ratings unavailable', e);
 		}
@@ -160,7 +140,7 @@
 		const c = cfg();
 
 		const acc = parseFloat((ctx.state().score || {}).accuracy);
-		const pp = hud.ratings && isFinite(acc) && acc > 0 ? U.estimatePP(acc / 100, hud.ratings) : null;
+		const pp = PP.value(acc / 100, hud.ratings);
 		const ppVisible = base && c.ppInHud && pp !== null;
 		if (ppVisible || hud.pp) {
 			hud.pp = hud.pp || textEntity('blpHudPp', '-1.8 -0.35 -4', '3 3 3');
@@ -180,12 +160,16 @@
 			} else if (n) text = R.api.noteKind(n).toUpperCase();
 			setText(hud.lastCut, text, cutVisible && !!text);
 		}
+
+		const rank = base ? R.liveRank.text(frame.time) : '';
+		if (rank || hud.rank) {
+			hud.rank = hud.rank || textEntity('blpHudRank', '1.8 -0.35 -4', '3 3 3');
+			setText(hud.rank, rank, !!rank);
+		}
 	}
 
 	function toggleOverlays() {
-		R.overlaysHidden = !R.overlaysHidden;
-		if (R.ui) R.ui.applyOfficialVisibility();
-		R.emit('overlays', R.overlaysHidden);
+		R.setOverlaysHidden(!R.overlaysHidden);
 		R.api.notify(t(R.overlaysHidden ? 'r.overlaysOff' : 'r.overlaysOn'), 'fas fa-layer-group');
 		return !R.overlaysHidden;
 	}
@@ -226,7 +210,7 @@
 		},
 		onSettings() {
 			if (!ctx) return;
-			if (!R.active()) update(R.frame); // ticks stop while disabled: hide our lines now
+			if (!R.active()) update(R.frame);
 			applyHudLayout();
 			applyHudParts();
 			applyHudColor();
